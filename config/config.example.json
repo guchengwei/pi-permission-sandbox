@@ -1,0 +1,32 @@
+{
+  "$schema": "../schemas/permissions.schema.json",
+  "debugLog": false,
+  "permission": {
+    "external": {
+      "default": "ask",
+      "read": "allow",
+      "write": "deny",
+      "edit": "ask",
+      "bash": {
+        "default": "ask",
+        "git *": "ask",
+        "git status": "allow",
+        "git diff": "allow",
+        "git log": "allow",
+        "git show": "allow",
+        "rm *": "deny",
+        "ls *": "allow",
+        "cat *": "allow",
+        "curl *": "ask",
+        "wget *": "ask"
+      },
+      "path": {
+        "*": "ask",
+        "*.env": "deny",
+        "*.env.*": "deny",
+        "/tmp/*": "allow",
+        "/etc/*": "deny"
+      }
+    }
+  }
+}

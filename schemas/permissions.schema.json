@@ -1,0 +1,58 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://pi-permission-sandbox/schemas/permissions.schema.json",
+  "title": "pi-permission-sandbox config",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "debugLog": { "type": "boolean", "default": false },
+    "permission": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "external": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "default": { "$ref": "#/definitions/rule" },
+            "read": { "$ref": "#/definitions/rule" },
+            "write": { "$ref": "#/definitions/rule" },
+            "edit": { "$ref": "#/definitions/rule" },
+            "bash": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/definitions/rule" },
+              "properties": {
+                "default": { "$ref": "#/definitions/rule" }
+              }
+            },
+            "path": {
+              "type": "object",
+              "additionalProperties": { "$ref": "#/definitions/rule" }
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "action": {
+      "type": "string",
+      "enum": ["allow", "deny", "ask"]
+    },
+    "rule": {
+      "oneOf": [
+        { "$ref": "#/definitions/action" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": { "type": "string", "enum": ["deny"] },
+            "reason": { "type": "string" }
+          },
+          "required": ["action"]
+        }
+      ]
+    }
+  }
+}

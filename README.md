@@ -1,0 +1,180 @@
+# pi-permission-sandbox
+
+一个 [Pi coding agent](https://pi.dev) 的权限扩展。核心思路极其简单:
+
+- **工作目录（cwd）以内**：所有动作默认 **放行（allow）**。
+- **工作目录以外**：可按工具与「路径 / 命令模式」精细配置为 **allow / deny / ask**。
+
+配置粒度参考 [`gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/blob/main/packages/pi-permission-system/docs/configuration.md) 的「聚焦核心」子集。
+
+## 安装
+
+### 本地试用（不写入设置）
+
+```bash
+pi -e ./src/index.ts
+```
+
+### 安装到用户设置
+
+```bash
+pi install ./
+```
+
+安装后 `pi list` 会列出 `pi-permission-sandbox`。
+
+## 配置
+
+配置文件位置（单个、全局）：
+
+```
+<PI_CONFIG_DIR>/agent/extensions/pi-permission-sandbox/config.json
+```
+
+`PI_CONFIG_DIR` 默认为 `~/.pi`，可被同名环境变量覆盖。文件不存在时使用内置的安全默认值，并在有 UI 时提示一次。
+
+创建配置：
+
+```bash
+mkdir -p ~/.pi/agent/extensions/pi-permission-sandbox
+cp config/config.example.json ~/.pi/agent/extensions/pi-permission-sandbox/config.json
+```
+
+完整示例见 [`config/config.example.json`](./config/config.example.json)。
+
+### 配置结构
+
+```jsonc
+{
+  "debugLog": false,
+  "permission": {
+    "external": {            // 仅作用于「工作目录外」的操作
+      "default": "ask",       // 兜底动作：allow | deny | ask
+      "read": "allow",        // 读取目录外文件（可被 path 规则覆盖）
+      "write": "deny",
+      "edit": "ask",
+      "bash": {               // 命令模式 + default
+        "default": "ask",
+        "git status": "allow",
+        "git *": "ask",
+        "rm *": "deny"
+      },
+      "path": {               // 路径模式，作用于 read/write/edit/find/grep/ls
+        "*": "ask",
+        "*.env": "deny",
+        "/tmp/*": "allow"
+      }
+    }
+  }
+}
+```
+
+### 动作（action）
+
+| 动作    | 行为                                                                       |
+| ------- | -------------------------------------------------------------------------- |
+| `allow` | 放行                                                                       |
+| `deny`  | 阻止；可为对象携带原因：`{ "action": "deny", "reason": "敏感文件" }`        |
+| `ask`   | 弹出确认；无 UI 时**失败安全地阻止**（不静默放行）                              |
+
+## 项目级配置
+
+除了全局配置外，本扩展支持**项目级配置**（两层覆盖）。
+
+### 配置文件位置
+
+```
+<cwd>/.pi-permission-sandbox/config.json
+```
+
+注意目录名是 `.pi-permission-sandbox`，**不是** `.pi` —— 这样可以避免与 pi 的 trust-prompt（信任提示）机制纠缠。该文件**不会被自动生成**，需要用户手动创建，通常可以提交到仓库用于**团队共享**。
+
+创建项目配置：
+
+```bash
+mkdir -p .pi-permission-sandbox
+cat > .pi-permission-sandbox/config.json <<'JSON'
+{
+  "permission": {
+    "external": {
+      "read": "allow",
+      "path": { "/safe/*": "allow", "*.env": "deny" }
+    }
+  }
+}
+JSON
+```
+
+### 优先级（precedence）
+
+两层配置按以下规则求值，**项目级的显式规则（explicit rule）始终优先**：
+
+1. 若**项目配置**有一条适用于本次调用的**显式规则**，则项目决定生效（无论 allow 还是 deny）。
+2. 仅当项目配置**没有**适用的显式规则时，才回退到**全局配置**。
+3. 若项目配置文件不存在，完全使用全局配置。
+
+**显式规则（explicit rule）**指判定来源于以下任一：
+
+- 命中的 `path` 路径模式
+- 命中的 `bash` 命令模式
+- 命中的 per-tool 字段（`read` / `write` / `edit`）
+- 显式声明的 `bash.default`
+- 显式声明的 `external.default`
+
+若以上都不适用（无模式命中、无 per-tool 字段、且 `external.default` 未定义），则视为「本项目配置无适用规则」→ 回退到另一层。
+
+### 示例
+
+| 场景 | 全局 | 项目 | 结果 |
+| --- | --- | --- | --- |
+| 读外部文件 | `read: "ask"` | `read: "allow"` | **allow**（项目 per-tool 字段为显式规则，项目胜） |
+| `cat /etc/x` | `bash."cat *": "allow"` | `bash."cat *": "deny"` | **deny**（项目 bash 模式为显式规则，项目胜） |
+| 读 `/safe/y` | `path."*": "ask"` | `path."/safe/*": "allow"` | **allow**（项目路径模式命中） |
+| 读 `/etc/y` | `path."*": "ask"` | `path."/safe/*": "allow"`（无 default） | **ask**（项目无命中且无 default → 非显式 → 回退全局） |
+| 无项目文件 | `default: "ask"` | （不存在） | **ask**（完全使用全局） |
+
+### 提交到仓库
+
+`.pi-permission-sandbox/config.json` 适合提交到项目仓库，用于统一团队的工作目录外权限策略。由于它**仅覆盖显式规则**，未触及的规则仍由各成员的全局配置决定，因此不会意外放行或阻止全局策略。
+
+## 判定流程
+
+1. **是否触及工作目录外？**
+   - 路径类工具（`read`/`write`/`edit`/`find`/`grep`/`ls`）：将 `input.path` 解析为绝对路径后判断是否落在 `ctx.cwd` 之内。
+   - `find`/`grep`/`ls` 未提供 `path` → 视为在 cwd 内 → 放行。
+   - `bash`：扫描命令中的绝对路径 token（`/...` 或 `C:\...`）与父目录穿越（`../`）；命中任一外部路径才视为外部操作。
+2. **在 cwd 内 → 放行。**
+3. **触及 cwd 外 → 求值动作：**
+   - 路径类工具：先匹配 `external.path` 模式（**原始形式与绝对形式都参与匹配，后匹配者胜**）；无命中则用 `external.<toolName>`（如 `external.read`）；再无则 `external.default`。
+   - `bash`：匹配 `external.bash` 的命令模式（除 `default`）；无命中用 `external.bash.default`；再无用 `external.default`。
+   - 其它工具（`mcp`/`skill` 等）：直接使用 `external.default`。
+4. **执行动作：** allow → 放行；deny → `{ block: true, reason }`；ask → 有 UI 则 `ctx.ui.confirm()`，无 UI 则**失败安全阻止**。
+
+## 模式匹配语义
+
+- `*` 匹配**零或多个任意字符（含路径分隔符 `/`）**，等价于正则的 `.*`。
+- 整体锚定匹配（`^...$`）。
+- `**` 不是特殊 token，行为与 `*` 相同。
+- **后匹配者胜（last-match-wins）**：规则按声明顺序遍历，最后一条匹配的规则生效。
+  - 例如 `{ "*": "allow", "*.env": "deny" }` → `.env` 被 deny（`*.env` 在后）。
+  - 反例：`{ "*.env": "deny", "*": "allow" }` → `.env` 被 allow（`*` 在后覆盖了）。
+
+## /permissions 命令
+
+在交互式会话中输入 `/permissions` 可查看当前生效的配置摘要（文件路径、是否加载、各工具默认动作、规则数量）。
+
+## 安全说明
+
+- 无 UI 的非交互场景下，`ask` 一律**失败安全地阻止**（绝不静默放行）——这也是本扩展作为子代理时的核心安全保证。
+- 本扩展仅拦截 `tool_call`，不修改工具结果、不读取工具内容。
+- 工作目录判定使用 `resolve(cwd, path)` + 前缀比较；注意 `..` 穿越会被正确识别为外部路径。
+
+## 限制（聚焦核心版）
+
+- 全局 + 项目两层配置（项目显式规则覆盖全局；详见上文「项目级配置」）。
+- bash 仅做轻量路径 token 扫描，不解析完整命令语义。
+- 不含审查日志、配置编辑器、deny 计数等高级特性。
+
+## 许可证
+
+MIT

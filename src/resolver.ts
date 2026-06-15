@@ -1,0 +1,223 @@
+/**
+ * Path externality checks, action resolution, and ask execution.
+ *
+ * Two-tier resolution: a call is first evaluated against the PROJECT config;
+ * if the project yields an EXPLICIT rule (matched pattern, per-tool field,
+ * explicit bash/external default), that decision wins. Otherwise we fall
+ * through to the GLOBAL config. See CombinedConfig in ./config.
+ */
+import { isAbsolute, resolve, sep } from "node:path";
+import {
+  compilePatternMap,
+  matchLastWins,
+  type CompiledPatternWithAction,
+} from "./matcher";
+import {
+  normalizeRule,
+  type Action,
+  type BashRules,
+  type CombinedConfig,
+  type LoadedConfig,
+  type PathRules,
+  type Rule,
+} from "./config";
+
+/** Minimal ctx shape this extension relies on (structural; framework-agnostic). */
+export interface MinimalCtx {
+  cwd?: string;
+  hasUI: boolean;
+  ui?: {
+    confirm?: (title: string, message: string) => Promise<boolean>;
+    notify?: (message: string, level: "info" | "warning" | "error") => void;
+  };
+}
+
+/** True if absolute `target` equals `cwd` or lives inside it. */
+export function isInside(target: string, cwd: string): boolean {
+  if (target === cwd) return true;
+  const prefix = cwd.endsWith(sep) ? cwd : cwd + sep;
+  return target.startsWith(prefix);
+}
+
+/** Resolve a path (relative or absolute) against cwd to an absolute form. */
+export function resolvePath(rawPath: string, cwd: string): string {
+  return isAbsolute(rawPath) ? rawPath : resolve(cwd, rawPath);
+}
+
+/** Path-bearing tools whose input.path we inspect. */
+export const PATH_TOOLS = new Set(["read", "write", "edit", "find", "grep", "ls"]);
+
+/**
+ * A resolution result. `explicit` is true when the decision came from an
+ * APPLICABLE rule in this config (matched pattern, per-tool field, or an
+ * explicitly-declared external/bash default). It is false when this config
+ * contributed no applicable rule (no config, no match, default undefined),
+ * which signals the caller to fall through to the other tier.
+ */
+export interface Decision {
+  action: Action;
+  reason?: string;
+  matched?: string;
+  explicit: boolean;
+}
+
+/**
+ * Resolve action for an EXTERNAL path-bearing tool call against a SINGLE
+ * config tier. Sets `explicit` precisely (see Decision).
+ *
+ * A pattern rule matches if it matches ANY of `forms` (typically the raw
+ * path form + the cwd-normalized absolute form). Across the whole rule set,
+ * LAST-MATCH-WINS by declaration order.
+ */
+export function resolvePathAction(
+  file: LoadedConfig,
+  toolName: string,
+  forms: string[],
+): Decision {
+  const ext = file.config.permission?.external;
+  if (!ext) return { action: "ask", matched: "no-config", explicit: false };
+
+  // 1) path patterns (last-match-wins across forms)
+  if (ext.path) {
+    const compiled = compilePatternMap<Rule>(ext.path as PathRules);
+    let hit: CompiledPatternWithAction<Rule> | undefined;
+    for (const entry of compiled) {
+      if (forms.some((f) => entry.regex.test(f))) hit = entry;
+    }
+    if (hit) {
+      const n = normalizeRule(hit.action);
+      return {
+        action: n.action,
+        reason: n.reason,
+        matched: `path:${hit.pattern}`,
+        explicit: true,
+      };
+    }
+  }
+
+  // 2) per-tool field (read/write/edit/...)
+  const perTool = (ext as Record<string, Rule | undefined>)[toolName];
+  if (perTool !== undefined) {
+    const n = normalizeRule(perTool);
+    return { action: n.action, reason: n.reason, matched: `tool:${toolName}`, explicit: true };
+  }
+
+  // 3) explicitly-declared external.default
+  if (ext.default !== undefined) {
+    const n = normalizeRule(ext.default);
+    return { action: n.action, reason: n.reason, matched: "external.default", explicit: true };
+  }
+
+  // 4) nothing applicable in this tier
+  return { action: "ask", matched: "no-rule", explicit: false };
+}
+
+/** Resolve action for an EXTERNAL bash command against a SINGLE config tier. */
+export function resolveBashAction(file: LoadedConfig, command: string): Decision {
+  const ext = file.config.permission?.external;
+  if (!ext) return { action: "ask", matched: "no-config", explicit: false };
+
+  const bash = ext.bash as BashRules | undefined;
+  if (bash) {
+    const { default: _ignored, ...patterns } = bash;
+    const compiled = compilePatternMap<Rule>(patterns as Record<string, Rule>);
+    const hit = matchLastWins(compiled, command);
+    if (hit) {
+      const n = normalizeRule(hit.action);
+      return { action: n.action, reason: n.reason, matched: `bash:${hit.pattern}`, explicit: true };
+    }
+    if (bash.default !== undefined) {
+      const n = normalizeRule(bash.default);
+      return { action: n.action, reason: n.reason, matched: "bash.default", explicit: true };
+    }
+  }
+
+  if (ext.default !== undefined) {
+    const n = normalizeRule(ext.default);
+    return { action: n.action, reason: n.reason, matched: "external.default", explicit: true };
+  }
+
+  return { action: "ask", matched: "no-rule", explicit: false };
+}
+
+/**
+ * Two-tier path resolution: PROJECT explicit rule wins; otherwise GLOBAL.
+ * If the project config is absent (null) or yields no applicable rule,
+ * we fall through to the global config entirely.
+ */
+export function resolvePathActionCombined(
+  c: CombinedConfig,
+  toolName: string,
+  forms: string[],
+): Decision {
+  if (c.project) {
+    const d = resolvePathAction(c.project, toolName, forms);
+    if (d.explicit) return d;
+  }
+  return resolvePathAction(c.global, toolName, forms);
+}
+
+/** Two-tier bash resolution: PROJECT explicit rule wins; otherwise GLOBAL. */
+export function resolveBashActionCombined(c: CombinedConfig, command: string): Decision {
+  if (c.project) {
+    const d = resolveBashAction(c.project, command);
+    if (d.explicit) return d;
+  }
+  return resolveBashAction(c.global, command);
+}
+
+/**
+ * Quick scan of a bash command for path tokens that escape cwd.
+ * Detects absolute paths (/... or C:\...) and parent-dir traversal (../).
+ */
+export function bashTouchesExternal(command: string, cwd: string): boolean {
+  const absRe = /(?:^|[\s=;(])(\/[^	\s'"&|;<>]*|[A-Za-z]:[\\/][^	\s'"&|;<>]*)/g;
+  let m: RegExpExecArray | null;
+  while ((m = absRe.exec(command)) !== null) {
+    if (!isInside(m[1], cwd)) return true;
+  }
+  if (/(?:^|[\s;"'])\.\.[\\/]/.test(command)) return true;
+  return false;
+}
+
+/** Run an ask prompt; FAIL-SAFE to deny when no UI is available. */
+export async function runAsk(
+  ctx: MinimalCtx,
+  title: string,
+  message: string,
+): Promise<"allow" | "deny"> {
+  if (!ctx.hasUI || !ctx.ui || typeof ctx.ui.confirm !== "function") {
+    return "deny";
+  }
+  try {
+    return (await ctx.ui.confirm(title, message)) ? "allow" : "deny";
+  } catch {
+    return "deny";
+  }
+}
+
+export type ToolCallBlockResult = { block: true; reason?: string } | undefined;
+
+/** Enforce a Decision: allow -> pass; deny -> block; ask -> prompt or fail-safe. */
+export async function enforce(
+  decision: Decision,
+  ctx: MinimalCtx,
+  toolName: string,
+  detail: string,
+): Promise<ToolCallBlockResult> {
+  if (decision.action === "allow") return undefined;
+
+  if (decision.action === "deny") {
+    const reason =
+      decision.reason ??
+      `[pi-permission-sandbox] Blocked ${toolName}: ${detail}`;
+    if (ctx.hasUI && ctx.ui?.notify) ctx.ui.notify(reason, "warning");
+    return { block: true, reason };
+  }
+
+  // ask
+  const result = await runAsk(ctx, `Allow ${toolName} (outside cwd)?`, detail);
+  if (result === "allow") return undefined;
+  const reason = `[pi-permission-sandbox] Blocked by user: ${toolName} ${detail}`;
+  return { block: true, reason };
+}

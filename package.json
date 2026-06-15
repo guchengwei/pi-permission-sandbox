@@ -1,0 +1,24 @@
+{
+  "name": "pi-permission-sandbox",
+  "version": "0.1.0",
+  "description": "Permission extension for the Pi coding agent: allow-all inside the working directory, configurable allow/deny/ask outside.",
+  "type": "module",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "keywords": [
+    "pi",
+    "pi-agent",
+    "permission",
+    "sandbox",
+    "extension"
+  ],
+  "license": "MIT",
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=0.79.0"
+  }
+}

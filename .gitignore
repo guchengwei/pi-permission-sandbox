@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+
+# pi agent local state (runtime logs, harness data, session artifacts)
+.pi/
+
+# Build output
+dist/
+*.js
+*.d.ts
+*.js.map
+*.d.ts.map
+
+# Environment
+.env
+.env.*
+
+# OS/editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Logs
+*.log
