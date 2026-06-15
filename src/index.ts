@@ -36,7 +36,7 @@ import {
   resolvePathActionCombined,
   type MinimalCtx,
 } from "./resolver";
-import { canonicalize, isInTrustedFolder, parseTrustCommand } from "./trust";
+import { canonicalize, isInTrustedFolder, parseDirSubcommand } from "./trust";
 
 export default function (pi: ExtensionAPI) {
   // GLOBAL config is loaded once at factory startup and hot-reloaded via
@@ -58,7 +58,7 @@ export default function (pi: ExtensionAPI) {
   // never persisted to either config file.
   let yoloOverride: boolean | null = null;
   // Trusted folders: session-only Set of canonical absolute paths added via the
-  // /trust command. A tool call whose target is inside one is auto-allowed —
+  // /permissions dir-* subcommands. A tool call whose target is inside one is auto-allowed —
   // even with YOLO off and even if `deny` rules would block it (cwd-equivalent).
   // Never persisted; GC'd on unload, exactly like yoloOverride. (const: the
   // binding is never reassigned, only mutated via add/delete/clear.)
@@ -158,8 +158,24 @@ export default function (pi: ExtensionAPI) {
         },
       ) => void;
     }).registerCommand?.("permissions", {
-      description: "Show pi-permission-sandbox config summary (global + project)",
-      handler: async (_args, ctx) => {
+      description:
+        "Manage trusted folders (dir-add/dir-off/dir-clear) + show config summary (global + project)",
+      handler: async (args, ctx) => {
+        const cwd: string = ctx.cwd ?? process.cwd();
+        // Trusted-folder subcommands: mutate the session set, then ALWAYS
+        // fall through to the summary so the user sees the resulting state.
+        // op "summary" (empty / unknown args, or add/remove without a path)
+        // performs no mutation.
+        const argStr = typeof args === "string" ? args : "";
+        const { op, path } = parseDirSubcommand(argStr);
+        if (op === "add" && path) {
+          trusted.add(canonicalize(path, cwd));
+        } else if (op === "remove" && path) {
+          trusted.delete(canonicalize(path, cwd));
+        } else if (op === "clear") {
+          trusted.clear();
+        }
+
         const lines: string[] = [];
         // Global summary
         const gext = global.config.permission?.external;
@@ -179,7 +195,6 @@ export default function (pi: ExtensionAPI) {
           );
         }
         // Project summary
-        const cwd: string = ctx.cwd ?? process.cwd();
         const project = loadProjectConfig(cwd);
         if (!project) {
           lines.push(`Project: none (using global only)`);
@@ -238,50 +253,6 @@ export default function (pi: ExtensionAPI) {
             ? "YOLO mode ON — all permission checks bypassed."
             : "YOLO mode OFF — permission checks restored.",
           nowOn ? "warning" : "info",
-        );
-      },
-    });
-  } catch {
-    /* registerCommand unavailable in this pi version -> skip */
-  }
-
-  // /trust command (best-effort; signature varies across pi versions).
-  try {
-    (pi as unknown as {
-      registerCommand?: (
-        name: string,
-        def: {
-          description: string;
-          handler: (args: unknown, ctx: MinimalCtx) => Promise<void>;
-        },
-      ) => void;
-    }).registerCommand?.("trust", {
-      description:
-        "Manage trusted folders (auto-allowed this session, even with YOLO off)",
-      handler: async (args, ctx) => {
-        const argStr = typeof args === "string" ? args : "";
-        const cwd: string = ctx.cwd ?? process.cwd();
-        const { op, path } = parseTrustCommand(argStr);
-
-        if (op === "add" && path) {
-          trusted.add(canonicalize(path, cwd));
-        } else if (op === "remove" && path) {
-          trusted.delete(canonicalize(path, cwd));
-        } else if (op === "clear") {
-          trusted.clear();
-        }
-        // list / remove-without-path -> no mutation; fall through to summary.
-
-        const project = loadProjectConfig(cwd);
-        const yoloOn = effectiveYoloNow(project);
-        const count = trusted.size;
-        const folders = count ? [...trusted].join(", ") : "(none)";
-        const yoloNote = yoloOn
-          ? " (YOLO is ON — trust is moot; all checks bypassed)"
-          : "";
-        ctx.ui?.notify?.(
-          `Trusted folder${count === 1 ? "" : "s"}: ${count} — ${folders}${yoloNote}`,
-          yoloOn ? "warning" : "info",
         );
       },
     });

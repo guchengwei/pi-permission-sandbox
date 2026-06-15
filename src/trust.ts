@@ -1,11 +1,12 @@
 /**
  * Trusted-folder helpers (pure, unit-testable — like ./yolo.ts).
  *
- * The `/trust` command marks a folder as "trusted" for the current session.
- * A tool call whose target is INSIDE a trusted folder is auto-allowed — even
- * when YOLO mode is OFF, and even if `deny` rules would otherwise block it.
- * A trusted folder is treated as a second cwd: `isInTrustedFolder` mirrors the
- * lexical prefix logic of `isInside` in ./resolver.ts.
+ * Trusted folders are now managed as SUBCOMMANDS of the `/permissions`
+ * command (`dir-add` / `dir-off` / `dir-remove` / `dir-clear`). A tool call
+ * whose target is INSIDE a trusted folder is auto-allowed — even when YOLO
+ * mode is OFF, and even if `deny` rules would otherwise block it. A trusted
+ * folder is treated as a second cwd: `isInTrustedFolder` mirrors the lexical
+ * prefix logic of `isInside` in ./resolver.ts.
  *
  * Canonicalization is PURELY LEXICAL (no `realpathSync`): it matches the
  * existing cwd check, which is also lexical. Diverging would make trust
@@ -46,36 +47,42 @@ export function isInTrustedFolder(
   return false;
 }
 
-export type TrustOp = "add" | "list" | "clear" | "remove";
-export interface TrustCommand {
-  op: TrustOp;
+export type DirOp = "summary" | "add" | "remove" | "clear";
+export interface DirSubcommand {
+  op: DirOp;
   path?: string;
 }
 
 /**
- * Parse the raw args string of the `/trust` command (pure).
+ * Parse the raw args string of the `/permissions` command's trusted-folder
+ * subcommands (pure).
  *
- *   ""            -> list
- *   "list"        -> list
- *   "clear"       -> clear
- *   "off <p>"     -> remove <p>     ("remove <p>" is an alias)
- *   "off"         -> remove (path undefined; handler treats as no-op + list)
- *   <anything else> -> add <anything else>
+ *   ""                         -> summary
+ *   "dir-add <path>"           -> add <path>
+ *   "dir-off <path>"           -> remove <path>     ("dir-remove <path>" is an alias)
+ *   "dir-off"                  -> remove (path undefined; handler treats as no-op + summary)
+ *   "dir-clear"                -> clear
+ *   <anything else / unknown>  -> summary
  *
- * Keyword matching (`off` / `remove` / `list` / `clear`) is case-insensitive
- * on the FIRST whitespace-delimited token only, so a literal folder named
- * `offsite` is added, not mistaken for a bare `off`.
+ * Keyword matching (`dir-add` / `dir-off` / `dir-remove` / `dir-clear`) is
+ * case-insensitive on the FIRST whitespace-delimited token only, so a literal
+ * folder named `dir-additional` is added, not mistaken for a `dir-add`.
+ * Unrecognized leading tokens — including a bare path like `/d` — fall through
+ * to `summary` rather than being implicitly added; an add requires an explicit
+ * `dir-add`.
  */
-export function parseTrustCommand(args: string): TrustCommand {
+export function parseDirSubcommand(args: string): DirSubcommand {
   const s = args.trim();
-  if (s === "" || s.toLowerCase() === "list") return { op: "list" };
-  if (s.toLowerCase() === "clear") return { op: "clear" };
+  if (s === "") return { op: "summary" };
 
   const spaceIdx = s.indexOf(" ");
   const head = (spaceIdx === -1 ? s : s.slice(0, spaceIdx)).toLowerCase();
-  if (head === "off" || head === "remove") {
-    const path = spaceIdx === -1 ? "" : s.slice(spaceIdx + 1).trim();
-    return { op: "remove", path: path || undefined };
+  const rest = spaceIdx === -1 ? "" : s.slice(spaceIdx + 1).trim();
+
+  if (head === "dir-add") return { op: "add", path: rest || undefined };
+  if (head === "dir-off" || head === "dir-remove") {
+    return { op: "remove", path: rest || undefined };
   }
-  return { op: "add", path: s };
+  if (head === "dir-clear") return { op: "clear" };
+  return { op: "summary" };
 }

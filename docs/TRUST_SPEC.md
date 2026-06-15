@@ -1,9 +1,11 @@
-# Trusted Folders (`/trust`) — Implementation Spec
+# Trusted Folders (`/permissions dir-*`) — Spec
 
 Status: **Implemented** (`src/trust.ts`, wired into the `tool_call` handler in
-`src/index.ts`; covered by `src/trust.test.ts`).
-Scope: add a `/trust` slash command that marks a folder as "trusted" for the
-current session. A tool call whose target is **inside** a trusted folder is
+`src/index.ts`; covered by `src/trust.test.ts`). The trusted-folder feature was
+originally a standalone `/trust` command and has since been **merged into the
+`/permissions` command as `dir-*` subcommands** (`dir-add` / `dir-off` /
+`dir-remove` / `dir-clear`); `/trust` is deleted. See §11 for the merge record.
+Scope: manage trusted folders via `/permissions dir-*` subcommands. A tool call whose target is **inside** a trusted folder is
 auto-allowed — even when YOLO mode is OFF, and even if `deny` rules would
 otherwise block it. Session-only, in-memory, never persisted. Mirrors the
 existing `/yolo` override pattern.
@@ -18,7 +20,7 @@ spec; verify with `grep` before editing.
 The sandbox already has one auto-allow region: the current working directory.
 `isInside(abs, cwd)` in `src/resolver.ts` short-circuits to allow **before**
 any resolver/deny/ask logic, so inside-cwd ops bypass even explicit `deny`
-rules. The `/trust` feature generalizes this to **additional, user-chosen
+rules. The trusted-folder feature generalizes this to **additional, user-chosen
 folders** for the session.
 
 A trusted folder is treated as a *second cwd*: a path inside it is allowed
@@ -39,15 +41,15 @@ exactly as if it were inside cwd. That means:
 
 ## 1. Command name & argument syntax
 
-**Name: `/trust`** (short, matches `/yolo` terseness; semantically clear;
-avoids clashing with the `allow`/`deny`/`ask` action vocabulary the way
-`/allow` would).
+**Surface: `/permissions` `dir-*` subcommands.** The trusted-folder feature is
+reached through `/permissions` (not a separate command). `/trust` was deleted
+in the merge (see §11); `/yolo` remains standalone.
 
 ```
-/trust                     list currently trusted folders (and YOLO/config state)
-/trust <path>              add a folder to the trusted set (idempotent)
-/trust off <path>          remove one folder from the trusted set
-/trust clear               remove ALL trusted folders
+/permissions                 show summary (config + trusted folders + YOLO state)
+/permissions dir-add <p>     add a folder to the trusted set (idempotent)
+/permissions dir-off <p>     remove one folder from the trusted set (alias: dir-remove <p>)
+/permissions dir-clear       remove ALL trusted folders
 ```
 
 - `<path>` may be relative (resolved against the command's `ctx.cwd`) or
@@ -56,20 +58,29 @@ avoids clashing with the `allow`/`deny`/`ask` action vocabulary the way
 - `args` arrives as a **string** per the confirmed `registerCommand` signature
   (`handler: (args: string, ctx) => Promise<void>` — see
   `node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/types.d.ts:798`).
-  The existing `/permissions` and `/yolo` handlers defensively type it
-  `unknown` and ignore it; `/trust` will type it `string` and parse it.
+  The `/permissions` handler defensively coerces it (`typeof args === "string"
+  ? args : ""`) and parses it.
+- **Empty args or an unrecognized leading token → `summary`** (no implicit
+  add). An add requires an explicit `dir-add`; a bare path like `/d` is treated
+  as unknown and shows the summary rather than being added. This differs from
+  the former `/trust` parser, which treated any unrecognized input as an add.
+- After any subcommand (including `dir-clear`), the handler **always falls
+  through to the summary**, so the user sees the resulting state.
 
-**Parsing rules (pure function `parseTrustCommand`):**
+**Parsing rules (pure function `parseDirSubcommand`, renamed from
+`parseTrustCommand` — see §11):**
 
-| input (trimmed)            | op      | path            |
-|----------------------------|---------|-----------------|
-| `""`                       | `list`  | —               |
-| `list`                     | `list`  | —               |
-| `clear`                    | `clear` | —               |
-| `off <p>` / `remove <p>`   | `remove`| `<p>`           |
-| `<anything else>`          | `add`   | `<anything else>` |
+| input (trimmed)                 | op        | path     |
+|---------------------------------|-----------|----------|
+| `""` / unknown / bare path      | `summary` | —        |
+| `dir-add <p>`                   | `add`     | `<p>`    |
+| `dir-off <p>` / `dir-remove <p>`| `remove`  | `<p>`    |
+| `dir-off` (no path)             | `remove`  | _undef_  |
+| `dir-clear`                     | `clear`   | —        |
 
-Bare `/trust` shows the list (parallels `/permissions` showing a summary).
+Keyword matching is case-insensitive on the **first whitespace-delimited token
+only**, so a literal folder named `dir-additional` is parsed as `summary`, not
+mistaken for `dir-add`. Bare `/permissions` shows the summary.
 
 ---
 
@@ -86,7 +97,7 @@ let trusted = new Set<string>(); // session-only; never persisted
   No module-global, no cross-session leakage.
 - Cleared automatically on unload (closure GC). **No `session_shutdown` hook
   is needed** — `yoloOverride` has none either, for the same reason.
-- Mutated only by the `/trust` command handler; read by the `tool_call` handler.
+- Mutated only by the `/permissions dir-*` subcommands; read by the `tool_call` handler.
 
 ---
 
@@ -105,6 +116,13 @@ set) and at **check-time** (canonicalizing the queried path before
 `isInTrustedFolder`). Both sides use the same function ⇒ symmetric comparison.
 
 ---
+
+> ⚠️ **§4–§9 are the ORIGINAL implementation plan, superseded by the as-built
+> review (§10) and the `/trust` → `/permissions dir-*` merge (§11).** Retained
+> for design rationale; where they conflict with §10/§11, **§10/§11 win**.
+> Concretely: the shipped parser is `parseDirSubcommand` (not
+> `parseTrustCommand`), `/trust` is **deleted** (not registered), and the
+> command surface is `/permissions dir-add|dir-off|dir-clear` (see §11a).
 
 ## 4. Files to CREATE / MODIFY
 
@@ -366,6 +384,11 @@ Add cases for the extracted helpers to lock the no-behavior-change guarantee:
 
 ## 10. Addendum — as-built verification (post-implementation review)
 
+> 📌 **Snapshot from the first implementation review.** The “19/19, zero trust
+> coverage” state below was the situation at that point; it has since been
+> fully addressed — the suite now has **58 passing tests** (incl. T1–T29 for
+> trust) and typecheck is clean. See §11 for the subsequent merge.
+
 The feature is **implemented** in the working tree (uncommitted): `src/trust.ts`,
 `src/index.ts`, `src/resolver.ts` (plus this doc). Verification as of review:
 
@@ -378,6 +401,11 @@ The feature is **implemented** in the working tree (uncommitted): `src/trust.ts`
   gaps (see refined plan in §8 — it is still accurate and implementation-ready).
 
 ### 10a. `parseTrustCommand` diverged from §6 (and is better)
+
+> ℹ️ **Superseded by §11b** — the parser was renamed to `parseDirSubcommand`
+> (types `DirOp`/`DirSubcommand`) during the `/trust` → `/permissions` merge.
+> The tokenization approach described below is **unchanged**; only the names
+> and keyword surface (`dir-*`) changed.
 
 §6's pseudocode used `lower.startsWith("off ")`. The shipped `src/trust.ts`
 tokenizes on the first whitespace run and lowercases **only the head token**:
@@ -422,7 +450,7 @@ single-quoted). Single-quoted-only (`cp /trusted/x '/etc/y'`) bypasses too.
 
 **This is trust-introduced, not merely pre-existing.** Without trust, the same
 command still trips `bashTouchesExternal` via the *unquoted* `/trusted/x`, so
-the baseline resolver (deny/ask) gates it. After `/trust /trusted`, the trust
+the baseline resolver (deny/ask) gates it. After `/permissions dir-add /trusted`, the trust
 short-circuit runs first, sees an under-counted path list, and auto-allows —
 so trust converts a previously-gated command into an auto-allowed one.
 
@@ -456,11 +484,58 @@ Add to §8b integration table (the §10b fix is **now applied**; these are
 
 | Case | Setup / Action | Expect |
 |------|----------------|--------|
-| T24 | `/trust /d`; bash `cp /d/a "/etc/b"` | **blocked** (quoted untrusted dest slips enumeration ⇒ quote-guard catches it) |
-| T25 | `/trust /d`; bash `cp /d/a '/etc/b'` | **blocked** (single-quote variant) |
-| T26 | `/trust /d` + `/trust /e`; bash `cp /d/a "/e/b"` | **blocked** (conservative: even all-trusted quoted commands fall through to resolver) |
+| T24 | `/permissions dir-add /d`; bash `cp /d/a "/etc/b"` | **blocked** (quoted untrusted dest slips enumeration ⇒ quote-guard catches it) |
+| T25 | `/permissions dir-add /d`; bash `cp /d/a '/etc/b'` | **blocked** (single-quote variant) |
+| T26 | `/permissions dir-add /d` + `dir-add /e`; bash `cp /d/a "/e/b"` | **blocked** (conservative: even all-trusted quoted commands fall through to resolver) |
 
-Add to §8a `parseTrustCommand` cases (reflects the §10a tokenization):
+Add to §8a parser cases (now `parseDirSubcommand` per §11b; reflects the §10a tokenization):
 - `/trust "OFF /d"` → `{op:"remove", path:"/d"}` (head-token lowercasing).
 - `/trust offsite` → `{op:"add", path:"offsite"}` (not misread as bare `off`).
 - `/trust   off   /d` (multi-space) → `{op:"remove", path:"/d"}`.
+
+---
+
+## 11. Addendum — `/trust` → `/permissions dir-*` merge (as-built)
+
+The trusted-folder feature was **merged into the `/permissions` command** and
+the standalone `/trust` command was **deleted** (not aliased). This section is
+the record of that change; everything above is the original design and is
+superseded ONLY where §11 says so. The security analysis (§7, §10b) is
+**unchanged and still fully applies**.
+
+### 11a. Command surface (final)
+
+```
+/permissions                 show summary (UNCHANGED: global + project + trusted + YOLO)
+/permissions dir-add <path>  add a trusted folder
+/permissions dir-off <path>  remove one trusted folder   (alias: dir-remove <path>)
+/permissions dir-clear       remove ALL trusted folders
+```
+
+- Empty args / unknown args / bare path → **summary** (no implicit add).
+- `dir-off` with no path → no-op + summary (mirrors the former `/trust off`).
+- Any subcommand **always falls through to the summary** afterward.
+- `/yolo` stays standalone (NOT merged). `/trust` is gone entirely.
+
+### 11b. What changed in code
+
+| File             | Change                                                                                         |
+|------------------|------------------------------------------------------------------------------------------------|
+| `src/trust.ts`   | `parseTrustCommand` → **`parseDirSubcommand`**; types `TrustOp`/`TrustCommand` → **`DirOp`/`DirSubcommand`**. New op vocabulary: `summary` (was `list`), `add`, `remove`, `clear`. Keywords: `dir-add` / `dir-off` / `dir-remove` / `dir-clear`. **`canonicalize` and `isInTrustedFolder` are byte-for-byte unchanged.** This supersedes the §6 pseudocode and the §10a note (which described the old parser's tokenization; the new parser keeps the same head-token-lowercasing approach). |
+| `src/index.ts`   | The entire `registerCommand("trust", …)` try/catch block is **deleted**. The `/permissions` handler parses args with `parseDirSubcommand`, mutates the `trusted` Set (`add`/`delete`/`clear` via `canonicalize`) for add/remove/clear, then **always** runs the existing summary. This supersedes §5c (which described registering a separate `/trust`). |
+| `src/trust.test.ts` | Parser unit tests renamed to `parseDirSubcommand` with `dir-*` keywords; harness `trust(args)` → `permissions(args)`; all T-cases drive `/permissions dir-add`/`dir-off`/`dir-clear`; **T18** now asserts `/permissions` + `/yolo` are registered **and `/trust` is NOT** (catches a leftover). All security tests (T19 prefix-trap; T24/T25/T26 quote-guard) still pass end-to-end through the new path. |
+| `README.md`      | The `/trust` section became a `受信文件夹` section; the `/permissions` section now documents the `dir-*` subcommands. |
+
+### 11c. What did NOT change (still load-bearing)
+
+- **Closure state**: the `trusted` Set declaration and its session-only
+  semantics (§2) are unchanged.
+- **`tool_call` decision path** (§5a): the path-branch trust check
+  (`isInTrustedFolder(trusted, canonicalize(abs, cwd))`) and the bash-branch
+  trust short-circuit (the `.every(...)` ALL-paths gate) are unchanged.
+- **The §10b quote guard** (`!/"']/.test(command)`) in the bash trust
+  short-circuit is unchanged and remains the fix for the quoted-destination
+  exfiltration hole. T24/T25/T26 still lock it in.
+- **Canonicalization & matching semantics** (§3, §7): purely lexical,
+  `realpathSync`-free, prefix-with-separator — unchanged.
+- **Two-tier config resolution** in `src/resolver.ts` — untouched.
