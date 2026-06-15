@@ -23,6 +23,7 @@ import {
   type LoadedConfig,
   type Rule,
 } from "./config";
+import { configYolo, effectiveYolo, nextOverride } from "./yolo";
 import {
   PATH_TOOLS,
   bashTouchesExternal,
@@ -49,6 +50,14 @@ export default function (pi: ExtensionAPI) {
   }, RELOAD_INTERVAL_MS);
   timer.unref?.();
 
+  // YOLO session-only override (null = follow config). A non-null override
+  // ALWAYS wins over config in both directions. Set only by the /yolo command;
+  // never persisted to either config file.
+  let yoloOverride: boolean | null = null;
+  /** Effective YOLO for the current call: override ?? configYolo(global, project). */
+  const effectiveYoloNow = (project: LoadedConfig | null): boolean =>
+    effectiveYolo(yoloOverride, configYolo(global, project));
+
   pi.on("session_start", (_event, ctx) => {
     if (!ctx.hasUI) return;
     if (global.generated) {
@@ -62,6 +71,12 @@ export default function (pi: ExtensionAPI) {
         "warning",
       );
     }
+    if (effectiveYoloNow(loadProjectConfig(ctx.cwd))) {
+      ctx.ui.notify(
+        "YOLO mode ON — all permission checks bypassed.",
+        "warning",
+      );
+    }
   });
 
   pi.on("tool_call", async (event, ctx) => {
@@ -72,6 +87,9 @@ export default function (pi: ExtensionAPI) {
     // PROJECT config is loaded FRESH per call (one stat — cheap) so edits take
     // effect immediately without restart. null when no project file exists.
     const project = loadProjectConfig(cwd);
+    // YOLO: bypass ALL permission checks for this call (allow) before any
+    // path / bash / ask logic runs.
+    if (effectiveYoloNow(project)) return undefined;
     const combined = { global, project, cwd };
 
     // ---- Path-bearing tools: read/write/edit/find/grep/ls ----
@@ -151,7 +169,42 @@ export default function (pi: ExtensionAPI) {
             lines.push(`  (explicit project rules override global)`);
           }
         }
+        // YOLO state (final line).
+        lines.push(
+          `YOLO: ${effectiveYoloNow(project) ? "ON (checks bypassed)" : "off"} (config: ${configYolo(global, project)}, override: ${yoloOverride === null ? "unset" : yoloOverride ? "on" : "off"})`,
+        );
         ctx.ui?.notify?.(lines.join("\n"), "info");
+      },
+    });
+  } catch {
+    /* registerCommand unavailable in this pi version -> skip */
+  }
+
+  // /yolo command (best-effort; signature varies across pi versions).
+  try {
+    (pi as unknown as {
+      registerCommand?: (
+        name: string,
+        def: {
+          description: string;
+          handler: (args: unknown, ctx: MinimalCtx) => Promise<void>;
+        },
+      ) => void;
+    }).registerCommand?.("yolo", {
+      description:
+        "Toggle YOLO mode (bypass ALL permission checks) for this session",
+      handler: async (_args, ctx) => {
+        const cwd: string = ctx.cwd ?? process.cwd();
+        const project = loadProjectConfig(cwd);
+        const cfgDefault = configYolo(global, project);
+        yoloOverride = nextOverride(yoloOverride, cfgDefault);
+        const nowOn = effectiveYolo(yoloOverride, cfgDefault);
+        ctx.ui?.notify?.(
+          nowOn
+            ? "YOLO mode ON — all permission checks bypassed."
+            : "YOLO mode OFF — permission checks restored.",
+          nowOn ? "warning" : "info",
+        );
       },
     });
   } catch {

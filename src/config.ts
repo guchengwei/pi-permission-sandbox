@@ -72,6 +72,15 @@ export interface SandboxConfig {
   permission?: PermissionConfig;
   /** Optional: write a debug log under logs/. Default false. */
   debugLog?: boolean;
+  /**
+   * YOLO mode: bypass ALL permission checks (every tool_call short-circuits
+   * to allow), including cwd-external ops and deny rules. Top-level so it is
+   * evaluated per-file — global AND project may each declare it; the session
+   * starts in YOLO if EITHER tier is true. Deliberately NOT part of
+   * defaultConfigTemplate() or failSafeConfig(); flows through the existing
+   * loaders with no loader changes.
+   */
+  yolo?: boolean;
 }
 
 /** Resolve the pi config dir (~/.pi by default; honors PI_CONFIG_DIR). */
@@ -108,6 +117,7 @@ export function projectConfigPath(cwd: string): string {
  */
 export function defaultConfigTemplate(): SandboxConfig {
   return {
+    yolo: false,
     debugLog: false,
     permission: {
       external: {
@@ -122,6 +132,8 @@ export function defaultConfigTemplate(): SandboxConfig {
           "git diff": "allow",
           "git log": "allow",
           "git show": "allow",
+          "git push": "deny",
+          "git push *": "deny",
           "ls *": "allow",
           "cat *": "allow",
           "rm *": "deny",

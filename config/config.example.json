@@ -1,6 +1,7 @@
 {
   "$schema": "../schemas/permissions.schema.json",
   "debugLog": false,
+  "yolo": false,
   "permission": {
     "external": {
       "default": "ask",
@@ -14,6 +15,8 @@
         "git diff": "allow",
         "git log": "allow",
         "git show": "allow",
+        "git push": "deny",
+        "git push *": "deny",
         "rm *": "deny",
         "ls *": "allow",
         "cat *": "allow",

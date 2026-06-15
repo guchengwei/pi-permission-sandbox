@@ -7,6 +7,7 @@
   "properties": {
     "$schema": { "type": "string" },
     "debugLog": { "type": "boolean", "default": false },
+    "yolo": { "type": "boolean", "default": false },
     "permission": {
       "type": "object",
       "additionalProperties": false,
