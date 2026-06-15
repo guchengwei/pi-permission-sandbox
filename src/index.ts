@@ -26,14 +26,17 @@ import {
 import { configYolo, effectiveYolo, nextOverride } from "./yolo";
 import {
   PATH_TOOLS,
+  bashExternalPaths,
   bashTouchesExternal,
   enforce,
+  hasParentTraversal,
   isInside,
   resolveBashActionCombined,
   resolvePath,
   resolvePathActionCombined,
   type MinimalCtx,
 } from "./resolver";
+import { canonicalize, isInTrustedFolder, parseTrustCommand } from "./trust";
 
 export default function (pi: ExtensionAPI) {
   // GLOBAL config is loaded once at factory startup and hot-reloaded via
@@ -54,6 +57,12 @@ export default function (pi: ExtensionAPI) {
   // ALWAYS wins over config in both directions. Set only by the /yolo command;
   // never persisted to either config file.
   let yoloOverride: boolean | null = null;
+  // Trusted folders: session-only Set of canonical absolute paths added via the
+  // /trust command. A tool call whose target is inside one is auto-allowed —
+  // even with YOLO off and even if `deny` rules would block it (cwd-equivalent).
+  // Never persisted; GC'd on unload, exactly like yoloOverride. (const: the
+  // binding is never reassigned, only mutated via add/delete/clear.)
+  const trusted = new Set<string>();
   /** Effective YOLO for the current call: override ?? configYolo(global, project). */
   const effectiveYoloNow = (project: LoadedConfig | null): boolean =>
     effectiveYolo(yoloOverride, configYolo(global, project));
@@ -98,6 +107,8 @@ export default function (pi: ExtensionAPI) {
       if (!rawPath) return undefined; // no path -> in-cwd semantics -> allow
       const abs = resolvePath(rawPath, cwd);
       if (isInside(abs, cwd)) return undefined; // inside cwd -> allow
+      // Trusted folder (session-only, cwd-equivalent) -> allow, bypassing deny/ask.
+      if (isInTrustedFolder(trusted, canonicalize(abs, cwd))) return undefined;
       const decision = resolvePathActionCombined(combined, toolName, [rawPath, abs]);
       return enforce(decision, ctx, toolName, `path ${rawPath}`);
     }
@@ -107,6 +118,26 @@ export default function (pi: ExtensionAPI) {
       const command = typeof input.command === "string" ? input.command : "";
       if (!bashTouchesExternal(command, cwd)) {
         return undefined; // operates within cwd -> allow
+      }
+      // Trust short-circuit: allow only if there is no ambiguous `..`
+      // traversal, the command contains NO quotes, AND EVERY external
+      // absolute path is inside a trusted folder.
+      // - Requiring ALL (not ANY) blocks exfiltration like `cp /trusted/x /etc/y`.
+      // - The quote guard (`!["']`) closes TRUST_SPEC §10b: ABS_PATH_RE's
+      //   leading char class `[\s=;(]` does not treat a quote as a path-start,
+      //   so a quoted destination like `"/etc/y"` is invisible to
+      //   bashExternalPaths and would otherwise make the `.every` vacuously
+      //   true (auto-allowing exfiltration). When quotes are present we can't
+      //   safely enumerate paths, so we refuse to auto-allow and fall through
+      //   to the resolver. Conservative: only ever makes trust LESS permissive.
+      if (
+        !hasParentTraversal(command) &&
+        !/["']/.test(command) &&
+        bashExternalPaths(command, cwd).every((p) =>
+          isInTrustedFolder(trusted, canonicalize(p, cwd)),
+        )
+      ) {
+        return undefined;
       }
       const decision = resolveBashActionCombined(combined, command);
       return enforce(decision, ctx, toolName, `\`${command}\``);
@@ -169,7 +200,10 @@ export default function (pi: ExtensionAPI) {
             lines.push(`  (explicit project rules override global)`);
           }
         }
-        // YOLO state (final line).
+        // Trusted folders + YOLO state (final lines).
+        lines.push(
+          `Trusted: ${trusted.size} folder${trusted.size === 1 ? "" : "s"}${trusted.size ? " — " + [...trusted].join(", ") : " (none)"}`,
+        );
         lines.push(
           `YOLO: ${effectiveYoloNow(project) ? "ON (checks bypassed)" : "off"} (config: ${configYolo(global, project)}, override: ${yoloOverride === null ? "unset" : yoloOverride ? "on" : "off"})`,
         );
@@ -204,6 +238,50 @@ export default function (pi: ExtensionAPI) {
             ? "YOLO mode ON — all permission checks bypassed."
             : "YOLO mode OFF — permission checks restored.",
           nowOn ? "warning" : "info",
+        );
+      },
+    });
+  } catch {
+    /* registerCommand unavailable in this pi version -> skip */
+  }
+
+  // /trust command (best-effort; signature varies across pi versions).
+  try {
+    (pi as unknown as {
+      registerCommand?: (
+        name: string,
+        def: {
+          description: string;
+          handler: (args: unknown, ctx: MinimalCtx) => Promise<void>;
+        },
+      ) => void;
+    }).registerCommand?.("trust", {
+      description:
+        "Manage trusted folders (auto-allowed this session, even with YOLO off)",
+      handler: async (args, ctx) => {
+        const argStr = typeof args === "string" ? args : "";
+        const cwd: string = ctx.cwd ?? process.cwd();
+        const { op, path } = parseTrustCommand(argStr);
+
+        if (op === "add" && path) {
+          trusted.add(canonicalize(path, cwd));
+        } else if (op === "remove" && path) {
+          trusted.delete(canonicalize(path, cwd));
+        } else if (op === "clear") {
+          trusted.clear();
+        }
+        // list / remove-without-path -> no mutation; fall through to summary.
+
+        const project = loadProjectConfig(cwd);
+        const yoloOn = effectiveYoloNow(project);
+        const count = trusted.size;
+        const folders = count ? [...trusted].join(", ") : "(none)";
+        const yoloNote = yoloOn
+          ? " (YOLO is ON — trust is moot; all checks bypassed)"
+          : "";
+        ctx.ui?.notify?.(
+          `Trusted folder${count === 1 ? "" : "s"}: ${count} — ${folders}${yoloNote}`,
+          yoloOn ? "warning" : "info",
         );
       },
     });

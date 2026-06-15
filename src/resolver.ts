@@ -167,17 +167,47 @@ export function resolveBashActionCombined(c: CombinedConfig, command: string): D
 }
 
 /**
+ * Regex for absolute path tokens in a bash command (`/...` or `C:\...`).
+ * Hoisted to module scope; carries `lastIndex` state because of the `g` flag,
+ * so callers MUST reset `ABS_PATH_RE.lastIndex = 0` before scanning
+ * (see bashExternalPaths). The literal TAB in the negated class is redundant
+ * with `\s` but preserved verbatim from the original implementation.
+ */
+const ABS_PATH_RE =
+  /(?:^|[\s=;(])(\/[^	\s'"&|;<>]*|[A-Za-z]:[\\/][^	\s'"&|;<>]*)/g;
+
+/** True if `command` contains a parent-dir (`..`) traversal segment. */
+const PARENT_TRAVERSAL_RE = /(?:^|[\s;"'])\.\.[\\/]/;
+
+/**
+ * Extract the absolute path tokens (`/...` or `C:\...`) from a bash command
+ * that resolve OUTSIDE `cwd`. Empty when the command touches nothing external
+ * (or has no absolute paths at all). Hoisted regex state is reset on entry.
+ */
+export function bashExternalPaths(command: string, cwd: string): string[] {
+  ABS_PATH_RE.lastIndex = 0;
+  const paths: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = ABS_PATH_RE.exec(command)) !== null) {
+    const p = m[1];
+    if (!isInside(p, cwd)) paths.push(p);
+  }
+  return paths;
+}
+
+/** True if `command` references a parent-dir traversal (`../` or `..\`). */
+export function hasParentTraversal(command: string): boolean {
+  return PARENT_TRAVERSAL_RE.test(command);
+}
+
+/**
  * Quick scan of a bash command for path tokens that escape cwd.
  * Detects absolute paths (/... or C:\...) and parent-dir traversal (../).
+ * Pure delegation to bashExternalPaths + hasParentTraversal (zero behavior
+ * change from the original inline implementation).
  */
 export function bashTouchesExternal(command: string, cwd: string): boolean {
-  const absRe = /(?:^|[\s=;(])(\/[^	\s'"&|;<>]*|[A-Za-z]:[\\/][^	\s'"&|;<>]*)/g;
-  let m: RegExpExecArray | null;
-  while ((m = absRe.exec(command)) !== null) {
-    if (!isInside(m[1], cwd)) return true;
-  }
-  if (/(?:^|[\s;"'])\.\.[\\/]/.test(command)) return true;
-  return false;
+  return bashExternalPaths(command, cwd).length > 0 || hasParentTraversal(command);
 }
 
 /** Run an ask prompt; FAIL-SAFE to deny when no UI is available. */
