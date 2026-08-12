@@ -164,29 +164,41 @@ export function resolveBashAction(file: LoadedConfig, command: string): Decision
 }
 
 /**
- * Two-tier path resolution: PROJECT explicit rule wins; otherwise GLOBAL.
- * If the project config is absent (null) or yields no applicable rule,
- * we fall through to the global config entirely.
+ * Two-tier combination: the effective decision is the STRICTEST applicable
+ * rule across both tiers. Strictness: deny > ask > allow. A project config
+ * may tighten the global policy but can never loosen it; a tier with no
+ * applicable rule contributes nothing.
  */
+const STRICTNESS: Record<Action, number> = { deny: 2, ask: 1, allow: 0 };
+
+function combineTiers(project: Decision | null, global: Decision): Decision {
+  const applicable: Decision[] = [];
+  if (project?.explicit) applicable.push(project);
+  if (global.explicit) applicable.push(global);
+  if (applicable.length === 0) {
+    return { action: "ask", matched: "no-rule", explicit: false };
+  }
+  let strictest = applicable[0];
+  for (const d of applicable) {
+    if (STRICTNESS[d.action] > STRICTNESS[strictest.action]) strictest = d;
+  }
+  return strictest;
+}
+
+/** Two-tier path resolution: strictest applicable rule across tiers wins. */
 export function resolvePathActionCombined(
   c: CombinedConfig,
   toolName: string,
   forms: string[],
 ): Decision {
-  if (c.project) {
-    const d = resolvePathAction(c.project, toolName, forms);
-    if (d.explicit) return d;
-  }
-  return resolvePathAction(c.global, toolName, forms);
+  const project = c.project ? resolvePathAction(c.project, toolName, forms) : null;
+  return combineTiers(project, resolvePathAction(c.global, toolName, forms));
 }
 
-/** Two-tier bash resolution: PROJECT explicit rule wins; otherwise GLOBAL. */
+/** Two-tier bash resolution: strictest applicable rule across tiers wins. */
 export function resolveBashActionCombined(c: CombinedConfig, command: string): Decision {
-  if (c.project) {
-    const d = resolveBashAction(c.project, command);
-    if (d.explicit) return d;
-  }
-  return resolveBashAction(c.global, command);
+  const project = c.project ? resolveBashAction(c.project, command) : null;
+  return combineTiers(project, resolveBashAction(c.global, command));
 }
 
 /**

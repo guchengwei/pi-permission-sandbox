@@ -109,11 +109,11 @@ JSON
 
 ### 优先级（precedence）
 
-两层配置按以下规则求值，**项目级的显式规则（explicit rule）始终优先**：
+两层配置**按严格度合并**：生效决策 = 两层中**最严格的适用显式规则** —— **deny > ask > allow**。项目配置可以**收紧**全局策略，但**绝不能放宽**。
 
-1. 若**项目配置**有一条适用于本次调用的**显式规则**，则项目决定生效（无论 allow 还是 deny）。
-2. 仅当项目配置**没有**适用的显式规则时，才回退到**全局配置**。
-3. 若项目配置文件不存在，完全使用全局配置。
+1. 收集两层中所有适用的**显式规则**（先项目，后全局）。
+2. 最严格的动作胜出（`deny` > `ask` > `allow`）；严格度相同时取先出现的规则（两层都存在时即项目的）。
+3. **没有适用规则**的那一层不贡献任何东西；两层都没有适用规则时，调用回退为 `ask`（非显式）。
 
 **显式规则（explicit rule）**指判定来源于以下任一：
 
@@ -123,21 +123,27 @@ JSON
 - 显式声明的 `bash.default`
 - 显式声明的 `external.default`
 
-若以上都不适用（无模式命中、无 per-tool 字段、且 `external.default` 未定义），则视为「本项目配置无适用规则」→ 回退到另一层。
+实际效果：
+
+- 全局 `deny` + 项目 `allow` / `ask` → **deny**
+- 全局 `ask` + 项目 `allow` → **ask**
+- 全局 `allow` + 项目 `deny` → **deny**
+- 全局无适用规则 + 项目 `allow` → **allow**（项目是唯一适用规则）
 
 ### 示例
 
 | 场景 | 全局 | 项目 | 结果 |
 | --- | --- | --- | --- |
-| 读外部文件 | `read: "ask"` | `read: "allow"` | **allow**（项目 per-tool 字段为显式规则，项目胜） |
-| `cat /etc/x` | `bash."cat *": "allow"` | `bash."cat *": "deny"` | **deny**（项目 bash 模式为显式规则，项目胜） |
-| 读 `/safe/y` | `path."*": "ask"` | `path."/safe/*": "allow"` | **allow**（项目路径模式命中） |
-| 读 `/etc/y` | `path."*": "ask"` | `path."/safe/*": "allow"`（无 default） | **ask**（项目无命中且无 default → 非显式 → 回退全局） |
+| 读外部文件 | `read: "ask"` | `read: "allow"` | **ask**（项目不能放宽全局的 ask） |
+| `cat /etc/x` | `bash."cat *": "allow"` | `bash."cat *": "deny"` | **deny**（项目收紧；deny > allow） |
+| 读 `/safe/y` | `path."*": "ask"` | `path."/safe/*": "allow"` | **ask**（项目 allow 不能放宽全局的 ask） |
+| 读 `/etc/y` | `path."*": "ask"` | `path."/safe/*": "allow"`（无 default） | **ask**（项目不适用 → 回退全局） |
+| 读 `/etc/z` | `read: "deny"` | `read: "allow"` | **deny**（全局 deny 胜） |
 | 无项目文件 | `default: "ask"` | （不存在） | **ask**（完全使用全局） |
 
 ### 提交到仓库
 
-`.pi-permission-sandbox/config.json` 适合提交到项目仓库，用于统一团队的工作目录外权限策略。由于它**仅覆盖显式规则**，未触及的规则仍由各成员的全局配置决定，因此不会意外放行或阻止全局策略。
+`.pi-permission-sandbox/config.json` 适合提交到项目仓库，用于统一团队的工作目录外权限策略。由于项目规则按严格度（**deny > ask > allow**）与全局层合并，提交的项目配置**只会收紧**各成员的全局策略，**绝不会放宽**——即使某成员的全局配置更宽松也一样。
 
 ## 判定流程
 
@@ -146,7 +152,7 @@ JSON
    - `find`/`grep`/`ls` 未提供 `path` → 视为在 cwd 内 → 放行。
    - `bash`：扫描命令中的绝对路径 token（`/...` 或 `C:\...`，含引号包裹如 `cat "/etc/foo"`）、主目录简写（`~`/`$HOME`/`${HOME}`，含引号包裹如 `cat "$HOME/.ssh/config"`）与父目录穿越（`../`）；命中任一外部路径才视为外部操作。
 2. **在 cwd 内 → 放行。**
-3. **触及 cwd 外 → 求值动作：**
+3. **触及 cwd 外 → 求值动作**（项目层与全局层各自求值，取两层中**最严格**的适用结果——**deny > ask > allow**）：
    - 路径类工具：先匹配 `external.path` 模式（**原始形式与绝对形式都参与匹配，后匹配者胜**）；无命中则用 `external.<toolName>`（如 `external.read`）；再无则 `external.default`。
    - `bash`：匹配 `external.bash` 的命令模式（除 `default`）；无命中用 `external.bash.default`；再无用 `external.default`。
    - 其它工具（`mcp`/`skill` 等）：直接使用 `external.default`。
