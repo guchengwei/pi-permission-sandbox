@@ -1,8 +1,8 @@
-# pi-permission-sandbox (hardened fork)
+# pi-permission-sandbox
 
 [English](./README.md) | [中文](./README.zh-CN.md)
 
-A hardened permission extension for the [Pi coding agent](https://pi.dev). Design:
+A permission extension for the [Pi coding agent](https://pi.dev) with a deny-by-default boundary. Design:
 
 - **Inside the working directory (cwd)**: every action is **allowed** by default — the workspace is free.
 - **Outside the working directory**: **denied by default**. Only explicitly allowlisted roots (e.g. `~/.pi/agent` via path rules) are reachable by Pi's file tools; bash stays denied unless you trust a folder for the session.
@@ -14,17 +14,17 @@ Config granularity follows the "focused core" subset of [`gotgenes/pi-permission
 
 ## Install
 
-### Install the hardened fork (recommended)
+### Install (recommended)
 
 ```bash
 pi install git:github.com/guchengwei/pi-permission-sandbox
 ```
 
-After installing, `pi list` shows the package. Sync updates from the fork with `pi update --extensions`.
+After installing, `pi list` shows the package. Update the extension with `pi update --extensions`.
 
 ### Local development
 
-Clone the fork, then either install the checkout (live edits — not a permanent setup) or run it once without touching settings:
+From a checkout of this repository, either install it (live edits — not a permanent setup) or run it once without touching settings:
 
 ```bash
 pi install ./        # live edits from the checkout
@@ -263,9 +263,9 @@ Additionally, commands with `..` parent traversal (e.g. `cat ../sibling`) never 
 
 > **Quote guard (security)**: when a command contains **any quote** (`"` or `'`), the trust short-circuit is disabled and the command falls back to normal resolution (deny / ask). Because the path-extraction regex does not treat a quote as a path start, quoted external targets like `"/etc/b"` would otherwise be undercounted, letting `cp /d/a "/etc/b"` — an **exfiltration** — be misjudged as "all trusted" and auto-allowed. See `docs/TRUST_SPEC.md` §10b. This guard only ever makes trust **stricter**, never looser.
 
-## Home path detection (hardening)
+## Home path detection
 
-This fork tightens two behaviors on top of upstream so that "home directory is external" cannot be bypassed by lexical form:
+Paths that point into the home directory are always treated as external — never lexically as part of cwd:
 
 1. **Path tools expand home shorthands**: `read ~/.foo`, `read $HOME/.foo`, `read ${HOME}/.foo` are expanded to absolute paths before the cwd comparison — otherwise `~/.foo` would be treated as a relative directory under the cwd and wrongly allowed.
 2. **bash scans home shorthands and quoted paths**: `cat ~/.foo`, `cat "$HOME/.foo"`, `cat "/etc/foo"` are all recognized as external operations.
@@ -295,7 +295,7 @@ This extension is **behavioral control, not an OS sandbox**. It inspects tool-ca
 
 ### Recommended global policy (deny by default)
 
-Install the included hardened policy:
+Install the included deny-by-default policy:
 
 ```bash
 mkdir -p ~/.pi/agent/extensions/pi-permission-sandbox

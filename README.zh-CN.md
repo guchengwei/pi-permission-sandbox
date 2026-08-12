@@ -1,8 +1,8 @@
-# pi-permission-sandbox（硬化 fork）
+# pi-permission-sandbox
 
 [English](./README.md) | [中文](./README.zh-CN.md)
 
-一个加固后的 [Pi coding agent](https://pi.dev) 权限扩展。设计思路：
+一个默认拒绝（deny-by-default）的 [Pi coding agent](https://pi.dev) 权限扩展。设计思路：
 
 - **工作目录（cwd）以内**：所有动作默认 **放行（allow）** —— 工作区完全自由。
 - **工作目录以外**：**默认拒绝（deny）**。只有显式放行的根（如路径规则中的 `~/.pi/agent`）对 Pi 的文件工具可达；bash 默认仍被拒绝，除非会话内将其加入受信文件夹。
@@ -14,17 +14,17 @@
 
 ## 安装
 
-### 安装硬化 fork（推荐）
+### 安装（推荐）
 
 ```bash
 pi install git:github.com/guchengwei/pi-permission-sandbox
 ```
 
-安装后 `pi list` 会列出该包。用 `pi update --extensions` 从 fork 同步更新。
+安装后 `pi list` 会列出该包。用 `pi update --extensions` 更新扩展。
 
 ### 本地开发
 
-克隆 fork 后，可以安装该检出（实时生效的改动——不适合作为长期安装），或单次运行而不写入设置：
+从本仓库检出安装（实时生效的改动——不适合作为长期安装），或单次运行而不写入设置：
 
 ```bash
 pi install ./        # 从检出实时生效
@@ -263,9 +263,9 @@ cp /d/a /etc/b      # 被拦截：/etc/b 不在受信范围
 
 > **引号守卫（安全）**：当命令中包含**任意引号**（`"` 或 `'`）时，受信短路会被禁用，命令回退到正常解析（deny / ask）。这是因为路径提取正则不把引号视作路径起点，带引号的外部目标（如 `"/etc/b"`）会被漏数，否则会让 `cp /d/a "/etc/b"` 这类**数据外泄**被误判为「全部受信」而自动放行。详见 `docs/TRUST_SPEC.md` §10b。该守卫只会让受信**更严格**，绝不会放宽。
 
-## Home 路径识别（硬化）
+## Home 路径识别
 
-本 fork 在 upstream 之上做了两处收紧，目的是让「主目录即外部」的判定不被词法形式绕过：
+指向主目录的路径一律按「外部」处理，绝不会被词法地当作 cwd 的一部分：
 
 1. **路径类工具展开主目录简写**：`read ~/.foo`、`read $HOME/.foo`、`read ${HOME}/.foo` 会先展开为绝对路径再与 `cwd` 比较——否则 `~/.foo` 会被当作 cwd 下的相对目录而错误放行。
 2. **bash 扫描主目录与引号路径**：`cat ~/.foo`、`cat "$HOME/.foo"`、`cat "/etc/foo"` 都被识别为外部操作。
@@ -295,7 +295,7 @@ cat ~/.pi/agent/foo.md        → 拒绝（bash 外部操作，默认 deny）
 
 ### 推荐的全局策略（默认拒绝）
 
-安装自带的硬化策略：
+安装自带的默认拒绝策略：
 
 ```bash
 mkdir -p ~/.pi/agent/extensions/pi-permission-sandbox
