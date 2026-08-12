@@ -5,9 +5,9 @@
 一个默认拒绝（deny-by-default）的 [Pi coding agent](https://pi.dev) 权限扩展。设计思路：
 
 - **工作目录（cwd）以内**：所有动作默认 **放行（allow）** —— 工作区完全自由。
-- **工作目录以外**：**默认拒绝（deny）**。只有显式放行的根（如路径规则中的 `~/.pi/agent`）对 Pi 的文件工具可达；bash 默认仍被拒绝，除非会话内将其加入受信文件夹。
+- **工作目录以外**：**默认拒绝（deny）**。只有显式放行的目录（如路径规则中的 `~/.pi/agent`）对 Pi 的文件工具开放；bash 默认仍被拒绝，除非会话内将其加入受信文件夹。
 - **项目配置只能收紧、不能放宽**：生效决策 = 全局 + 项目两层中**最严格的适用规则**（`deny > ask > allow`），因此仓库里提交的 `.pi-permission-sandbox/config.json` 无法重新打开边界。
-- **无词法绕过**：`~`、`$HOME`、`${HOME}` 与引号包裹的绝对路径，在路径工具与 bash 扫描中都被识别为 cwd 外。
+- **路径形式无法绕过检测**：`~`、`$HOME`、`${HOME}` 与引号包裹的绝对路径，在路径工具与 bash 扫描中都被识别为 cwd 外。
 - **密钥放在工作区之外**：真实凭据不要放进仓库、不要放进 cwd —— 见「安全模型」。
 
 配置粒度参考 [`gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/blob/main/packages/pi-permission-system/docs/configuration.md) 的「聚焦核心」子集。
@@ -24,10 +24,10 @@ pi install git:github.com/guchengwei/pi-permission-sandbox
 
 ### 本地开发
 
-从本仓库检出安装（实时生效的改动——不适合作为长期安装），或单次运行而不写入设置：
+克隆本仓库后，任选其一：
 
 ```bash
-pi install ./        # 从检出实时生效
+pi install ./        # 实时生效，非长期安装
 pi -e ./src/index.ts # 单次运行，不写入设置
 ```
 
@@ -265,7 +265,7 @@ cp /d/a /etc/b      # 被拦截：/etc/b 不在受信范围
 
 ## Home 路径识别
 
-指向主目录的路径一律按「外部」处理，绝不会被词法地当作 cwd 的一部分：
+主目录永远不属于 cwd，无论路径怎么写都按「外部」处理：
 
 1. **路径类工具展开主目录简写**：`read ~/.foo`、`read $HOME/.foo`、`read ${HOME}/.foo` 会先展开为绝对路径再与 `cwd` 比较——否则 `~/.foo` 会被当作 cwd 下的相对目录而错误放行。
 2. **bash 扫描主目录与引号路径**：`cat ~/.foo`、`cat "$HOME/.foo"`、`cat "/etc/foo"` 都被识别为外部操作。
@@ -285,12 +285,12 @@ cat ~/.pi/agent/foo.md        → 拒绝（bash 外部操作，默认 deny）
 
 ## 安全模型
 
-本扩展是**行为控制，不是操作系统级沙箱**。它词法地检查工具调用参数（路径、bash 命令文本），**不**拦截子进程的文件系统系统调用。
+本扩展是**行为控制，不是操作系统级沙箱**。它检查工具调用中的路径与命令文本，但不拦截子进程对文件系统的实际操作。
 
 | 目标 | 是否覆盖 |
 | --- | --- |
 | A — 阻止 agent 游荡到工作区之外 | **是** —— 默认拒绝 + 主目录路径识别 |
-| B — 防止意外读取密钥 | **大部分** —— 文件工具与词法可识别的 bash 形式；见下方 `.env` 说明 |
+| B — 防止意外读取密钥 | **大部分** —— 文件工具与直接写出路径的 bash 命令；见下方 `.env` 说明 |
 | C — 防御模型通过任意代码刻意外泄密钥（如 `npm test` 读取 `~/.secrets`） | **否** —— 请用容器 / 虚拟机 / 操作系统级沙箱 |
 
 ### 推荐的全局策略（默认拒绝）
@@ -312,11 +312,11 @@ $CWD/**                  ALLOW 全部放行
 AWS 凭据、gcloud          DENY（cwd 外）
 ```
 
-完整文件见 [`config/config.hardened.json`](./config/config.hardened.json)：以 `external.default: "deny"` 搭配 `*/.pi/agent*` 路径放行规则。偶尔需要对 `~/.pi/agent` 执行 bash 时，用 `/permissions dir-add ~/.pi/agent` 做会话级受信，而不是放宽配置。
+完整文件见 [`config/config.hardened.json`](./config/config.hardened.json)：以 `external.default: "deny"` 搭配对 `~/.pi/agent`（含其下所有路径）的路径放行规则。偶尔需要对 `~/.pi/agent` 执行 bash 时，用 `/permissions dir-add ~/.pi/agent` 做会话级受信，而不是放宽配置。
 
 ### `.env` 说明
 
-**cwd 内的 `.env` 不受限制** —— 扩展先检查 cwd 边界再应用 `external.path` 规则，而且 `python -c 'print(open(".env").read())'` 本来就是在自由 cwd 内执行的任意代码。静态规则无法覆盖所有路径。因此不变式是：**真实密钥放在仓库之外**（`~/.secrets/...`、Keychain、1Password）；仓库里只保留 `.env.example` 这类不含密钥的文件。
+**cwd 内的 `.env` 不受限制** —— 扩展先检查 cwd 边界再应用 `external.path` 规则，而且 `python -c 'print(open(".env").read())'` 本来就是在不受限的 cwd 内执行的任意代码。静态规则无法覆盖所有路径。因此不变式是：**真实密钥放在仓库之外**（`~/.secrets/...`、Keychain、1Password）；仓库里只保留 `.env.example` 这类不含密钥的文件。
 
 ### 在正确的工作区根目录启动 Pi
 
@@ -327,7 +327,7 @@ AWS 凭据、gcloud          DENY（cwd 外）
 - 无 UI 的非交互场景下，`ask` 一律**失败安全地阻止**（绝不静默放行）——这也是本扩展作为子代理时的核心安全保证。
 - 本扩展仅拦截 `tool_call`，不修改工具结果、不读取工具内容。
 - 工作目录判定使用 `resolve(cwd, path)` + 前缀比较；注意 `..` 穿越会被正确识别为外部路径。
-- 主目录简写（`~`/`$HOME`/`${HOME}`）与引号包裹的绝对路径在路径工具与 bash 扫描中均被识别为 cwd 外，不会因词法形式绕过检测。
+- 主目录简写（`~`/`$HOME`/`${HOME}`）与引号包裹的绝对路径在路径工具与 bash 扫描中均被识别为 cwd 外，不会因路径写法不同而绕过检测。
 
 ## 限制（聚焦核心版）
 

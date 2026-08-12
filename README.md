@@ -2,12 +2,12 @@
 
 [English](./README.md) | [中文](./README.zh-CN.md)
 
-A permission extension for the [Pi coding agent](https://pi.dev) with a deny-by-default boundary. Design:
+A permission extension for the [Pi coding agent](https://pi.dev) with a deny-by-default boundary. The model:
 
 - **Inside the working directory (cwd)**: every action is **allowed** by default — the workspace is free.
-- **Outside the working directory**: **denied by default**. Only explicitly allowlisted roots (e.g. `~/.pi/agent` via path rules) are reachable by Pi's file tools; bash stays denied unless you trust a folder for the session.
-- **Project configs may tighten, never loosen**: the effective decision is the strictest applicable rule across the global + project tiers (`deny > ask > allow`), so a committed `.pi-permission-sandbox/config.json` cannot reopen the boundary.
-- **No lexical bypasses**: `~`, `$HOME`, `${HOME}`, and quoted absolute paths are recognized as external by both path tools and bash scanning.
+- **Outside the working directory**: **denied by default**. Only explicitly allowlisted directories (e.g. `~/.pi/agent`, via path rules) are reachable by Pi's file tools; bash stays denied unless you trust a folder for the session.
+- **Project-level configs may tighten, never loosen**: the effective decision is the strictest applicable rule across the global and project tiers (`deny > ask > allow`), so a committed `.pi-permission-sandbox/config.json` cannot reopen the boundary.
+- **Path forms can't bypass detection**: `~`, `$HOME`, `${HOME}`, and quoted absolute paths are recognized as external by both file tools and bash scanning.
 - **Secrets live outside the workspace**: keep real credentials out of the repo and out of cwd — see "Security model".
 
 Config granularity follows the "focused core" subset of [`gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/blob/main/packages/pi-permission-system/docs/configuration.md).
@@ -24,10 +24,10 @@ After installing, `pi list` shows the package. Update the extension with `pi upd
 
 ### Local development
 
-From a checkout of this repository, either install it (live edits — not a permanent setup) or run it once without touching settings:
+From a clone of this repository, either:
 
 ```bash
-pi install ./        # live edits from the checkout
+pi install ./        # live edits, not a permanent install
 pi -e ./src/index.ts # single run, nothing written to settings
 ```
 
@@ -265,7 +265,7 @@ Additionally, commands with `..` parent traversal (e.g. `cat ../sibling`) never 
 
 ## Home path detection
 
-Paths that point into the home directory are always treated as external — never lexically as part of cwd:
+Your home directory is never part of the cwd, no matter how a path is written:
 
 1. **Path tools expand home shorthands**: `read ~/.foo`, `read $HOME/.foo`, `read ${HOME}/.foo` are expanded to absolute paths before the cwd comparison — otherwise `~/.foo` would be treated as a relative directory under the cwd and wrongly allowed.
 2. **bash scans home shorthands and quoted paths**: `cat ~/.foo`, `cat "$HOME/.foo"`, `cat "/etc/foo"` are all recognized as external operations.
@@ -285,12 +285,12 @@ To allow bash access to `~/.pi/agent` within a session, use `/permissions dir-ad
 
 ## Security model
 
-This extension is **behavioral control, not an OS sandbox**. It inspects tool-call arguments (paths, bash command text) lexically; it does not intercept filesystem syscalls made by child processes.
+This extension is **behavioral control, not an OS sandbox**. It checks the paths and command text in tool calls; it does not intercept what child processes actually do on the filesystem.
 
 | Goal | Covered? |
 | --- | --- |
 | A — stop the agent wandering outside the workspace | **Yes** — deny-by-default + home-path detection |
-| B — prevent accidental secret reads | **Mostly** — file tools and lexical bash forms; see the `.env` caveat below |
+| B — prevent accidental secret reads | **Mostly** — file tools and bash commands that spell out paths; see the `.env` caveat below |
 | C — defend secrets from a model deliberately exfiltrating through arbitrary code (e.g. `npm test` reading `~/.secrets`) | **No** — use a container / VM / OS-level sandbox |
 
 ### Recommended global policy (deny by default)
@@ -312,11 +312,11 @@ everything else          DENY
 AWS credentials, gcloud  DENY (outside cwd)
 ```
 
-The full file is [`config/config.hardened.json`](./config/config.hardened.json); it pairs `external.default: "deny"` with `*/.pi/agent*` path allow rules. For occasional bash access to `~/.pi/agent`, trust it per-session with `/permissions dir-add ~/.pi/agent` instead of relaxing the config.
+The full file is [`config/config.hardened.json`](./config/config.hardened.json); it pairs `external.default: "deny"` with path rules that allow `~/.pi/agent` and everything under it. For occasional bash access to `~/.pi/agent`, trust it per-session with `/permissions dir-add ~/.pi/agent` instead of relaxing the config.
 
 ### The `.env` caveat
 
-A `.env` **inside cwd is unrestricted** — the extension checks the cwd boundary before applying `external.path` rules, and `python -c 'print(open(".env").read())'` is arbitrary code running inside the free cwd anyway. Static rules cannot cover every route. The invariant instead: **real secrets live outside the repo** (`~/.secrets/...`, Keychain, 1Password); only secret-free files like `.env.example` stay in the repo.
+A `.env` **inside cwd is unrestricted** — the extension checks the cwd boundary before applying `external.path` rules, and `python -c 'print(open(".env").read())'` is arbitrary code running inside the unrestricted cwd anyway. Static rules cannot cover every route. The invariant instead: **real secrets live outside the repo** (`~/.secrets/...`, Keychain, 1Password); only secret-free files like `.env.example` stay in the repo.
 
 ### Start Pi at the workspace root
 
@@ -327,7 +327,7 @@ A `.env` **inside cwd is unrestricted** — the extension checks the cwd boundar
 - In non-interactive scenarios without a UI, `ask` always **fails safe to block** (never silently allows) — this is the extension's core security guarantee when running as a subagent.
 - This extension only intercepts `tool_call`; it does not modify tool results or read tool content.
 - The cwd check uses `resolve(cwd, path)` + prefix comparison; note that `..` traversal is correctly recognized as external.
-- Home shorthands (`~`/`$HOME`/`${HOME}`) and quoted absolute paths are recognized as outside the cwd in both path tools and bash scanning, so they cannot bypass detection through lexical form.
+- Home shorthands (`~`/`$HOME`/`${HOME}`) and quoted absolute paths are recognized as outside the cwd in both path tools and bash scanning, so no path spelling can slip past the check.
 
 ## Limitations (focused core)
 
