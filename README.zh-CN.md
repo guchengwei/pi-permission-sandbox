@@ -39,7 +39,7 @@ pi -e ./src/index.ts # 单次运行，不写入设置
 <PI_CONFIG_DIR>/agent/extensions/pi-permission-sandbox/config.json
 ```
 
-`PI_CONFIG_DIR` 默认为 `~/.pi`，可被同名环境变量覆盖。文件不存在时使用内置的安全默认值，并在有 UI 时提示一次。
+`PI_CONFIG_DIR` 默认为 `~/.pi`，可被同名环境变量覆盖。文件不存在时会从内置模板生成一份默认配置（有 UI 时提示一次）；文件无法读取时则改用全部 `ask` 的 fail-safe 配置。
 
 创建配置：
 
@@ -87,7 +87,7 @@ cp config/config.example.json ~/.pi/agent/extensions/pi-permission-sandbox/confi
 
 ## 项目级配置
 
-除了全局配置外，本扩展支持**项目级配置**（两层覆盖）。
+除了全局配置外，本扩展支持**项目级配置**（两层配置）。
 
 ### 配置文件位置
 
@@ -161,7 +161,7 @@ JSON
 3. **触及 cwd 外 → 求值动作**（项目层与全局层各自求值，取两层中**最严格**的适用结果——**deny > ask > allow**）：
    - 路径类工具：先匹配 `external.path` 模式（**原始形式与绝对形式都参与匹配，后匹配者胜**）；无命中则用 `external.<toolName>`（如 `external.read`）；再无则 `external.default`。
    - `bash`：匹配 `external.bash` 的命令模式（除 `default`）；无命中用 `external.bash.default`；再无用 `external.default`。
-   - 其它工具（`mcp`/`skill` 等）：直接使用 `external.default`。
+   - 其它工具（`mcp`/`skill` 等）：**直接放行**——本扩展只拦截文件系统工具与 `bash`。
 4. **执行动作：** allow → 放行；deny → `{ block: true, reason }`；ask → 有 UI 则 `ctx.ui.confirm()`，无 UI 则**失败安全阻止**。
 
 ## 模式匹配语义
@@ -331,7 +331,7 @@ AWS 凭据、gcloud          DENY（cwd 外）
 
 ## 限制（聚焦核心版）
 
-- 全局 + 项目两层配置（项目显式规则覆盖全局；详见上文「项目级配置」）。
+- 全局 + 项目两层配置（两层中最严格的适用规则生效——`deny > ask > allow`；详见上文「项目级配置」）。
 - bash 仅做轻量路径 token 扫描，不解析完整命令语义。
 - 不含审查日志、配置编辑器、deny 计数等高级特性。
 
