@@ -6,6 +6,7 @@
  * explicit bash/external default), that decision wins. Otherwise we fall
  * through to the GLOBAL config. See CombinedConfig in ./config.
  */
+import { homedir } from "node:os";
 import { isAbsolute, resolve, sep } from "node:path";
 import {
   compilePatternMap,
@@ -39,9 +40,31 @@ export function isInside(target: string, cwd: string): boolean {
   return target.startsWith(prefix);
 }
 
+/**
+ * Expand common current-user home shorthands for path-bearing tools.
+ * Tool inputs are not shell-expanded before this extension sees them.
+ */
+export function expandHomePath(rawPath: string): string {
+  const home = process.env.HOME?.trim() || homedir();
+
+  if (rawPath === "~" || rawPath === "$HOME" || rawPath === "${HOME}") {
+    return home;
+  }
+
+  const prefixes = ["~/", "~\\", "$HOME/", "$HOME\\", "${HOME}/", "${HOME}\\"];
+  for (const prefix of prefixes) {
+    if (rawPath.startsWith(prefix)) {
+      return resolve(home, rawPath.slice(prefix.length));
+    }
+  }
+
+  return rawPath;
+}
+
 /** Resolve a path (relative or absolute) against cwd to an absolute form. */
 export function resolvePath(rawPath: string, cwd: string): string {
-  return isAbsolute(rawPath) ? rawPath : resolve(cwd, rawPath);
+  const expanded = expandHomePath(rawPath);
+  return isAbsolute(expanded) ? expanded : resolve(cwd, expanded);
 }
 
 /** Path-bearing tools whose input.path we inspect. */
@@ -173,8 +196,16 @@ export function resolveBashActionCombined(c: CombinedConfig, command: string): D
  * (see bashExternalPaths). The literal TAB in the negated class is redundant
  * with `\s` but preserved verbatim from the original implementation.
  */
+
+/**
+ * Home-relative path tokens expanded by bash/zsh before execution.
+ * Leading quotes are accepted so `cat "$HOME/file"` is detected.
+ */
+const HOME_PATH_RE =
+  /(?:^|[\s=;("'])((?:~|\$HOME(?![A-Za-z0-9_])|\$\{HOME\})(?:[\\/][^\t\s'"&|;<>]*)?)/g;
+
 const ABS_PATH_RE =
-  /(?:^|[\s=;(])(\/[^	\s'"&|;<>]*|[A-Za-z]:[\\/][^	\s'"&|;<>]*)/g;
+  /(?:^|[\s=;("'])(\/[^	\s'"&|;<>]*|[A-Za-z]:[\\/][^	\s'"&|;<>]*)/g;
 
 /** True if `command` contains a parent-dir (`..`) traversal segment. */
 const PARENT_TRAVERSAL_RE = /(?:^|[\s;"'])\.\.[\\/]/;
@@ -186,13 +217,21 @@ const PARENT_TRAVERSAL_RE = /(?:^|[\s;"'])\.\.[\\/]/;
  */
 export function bashExternalPaths(command: string, cwd: string): string[] {
   ABS_PATH_RE.lastIndex = 0;
-  const paths: string[] = [];
+  HOME_PATH_RE.lastIndex = 0;
+  const paths = new Set<string>();
+
+  const addIfExternal = (p: string) => {
+    if (!isInside(p, cwd)) paths.add(p);
+  };
+
   let m: RegExpExecArray | null;
   while ((m = ABS_PATH_RE.exec(command)) !== null) {
-    const p = m[1];
-    if (!isInside(p, cwd)) paths.push(p);
+    addIfExternal(m[1]);
   }
-  return paths;
+  while ((m = HOME_PATH_RE.exec(command)) !== null) {
+    addIfExternal(expandHomePath(m[1]));
+  }
+  return [...paths];
 }
 
 /** True if `command` references a parent-dir traversal (`../` or `..\`). */
@@ -202,7 +241,7 @@ export function hasParentTraversal(command: string): boolean {
 
 /**
  * Quick scan of a bash command for path tokens that escape cwd.
- * Detects absolute paths (/... or C:\...) and parent-dir traversal (../).
+ * Detects absolute paths, home shorthands, and parent-dir traversal (../).
  * Pure delegation to bashExternalPaths + hasParentTraversal (zero behavior
  * change from the original inline implementation).
  */
