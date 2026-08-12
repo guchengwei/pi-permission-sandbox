@@ -16,7 +16,8 @@
  * Session-only: the trusted Set lives in the factory closure (GC'd on unload),
  * exactly like `yoloOverride`. No file is ever written.
  */
-import { isAbsolute, resolve, sep } from "node:path";
+import { sep } from "node:path";
+import { resolvePath } from "./resolver";
 
 /**
  * Canonicalize a path for trusted-folder comparison: relative -> absolute
@@ -25,7 +26,7 @@ import { isAbsolute, resolve, sep } from "node:path";
  * LEXICAL ONLY (no realpath) — see module doc for why.
  */
 export function canonicalize(rawPath: string, cwd: string): string {
-  const abs = isAbsolute(rawPath) ? rawPath : resolve(cwd, rawPath);
+  const abs = resolvePath(rawPath, cwd);
   if (abs.length > 1 && abs.endsWith(sep)) return abs.slice(0, -1);
   return abs;
 }
