@@ -1,6 +1,6 @@
 {
   "name": "pi-permission-sandbox",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Permission extension for the Pi coding agent: allow-all inside the working directory, configurable allow/deny/ask outside.",
   "type": "module",
   "main": "./src/index.ts",
