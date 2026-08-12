@@ -39,7 +39,7 @@ Config file location (single, global):
 <PI_CONFIG_DIR>/agent/extensions/pi-permission-sandbox/config.json
 ```
 
-`PI_CONFIG_DIR` defaults to `~/.pi` and can be overridden by an environment variable of the same name. When the file does not exist, a built-in safe default is used and the user is notified once if a UI is available.
+`PI_CONFIG_DIR` defaults to `~/.pi` and can be overridden by an environment variable of the same name. If the file does not exist, a default config is generated from a built-in template (the user is notified once when a UI is available); if the file cannot be read, a fail-safe all-`ask` config is used instead.
 
 Create the config:
 
@@ -87,7 +87,7 @@ Full example: [`config/config.example.json`](./config/config.example.json).
 
 ## Project-level configuration
 
-Besides the global config, this extension supports **project-level config** (two-tier override).
+Besides the global config, this extension supports **project-level config** (two tiers).
 
 ### Config file location
 
@@ -161,7 +161,7 @@ Practical consequences:
 3. **Touches outside cwd → evaluate the action** (the project tier and global tier are each evaluated; the **strictest** applicable result across both wins — **deny > ask > allow**):
    - Path tools: match `external.path` patterns first (**both the raw and the absolute form participate; last match wins**); if none, use `external.<toolName>` (e.g. `external.read`); if none, `external.default`.
    - `bash`: match `external.bash` command patterns (excluding `default`); if none, `external.bash.default`; if none, `external.default`.
-   - Other tools (`mcp`/`skill`/...): use `external.default` directly.
+   - Other tools (`mcp`/`skill`/...): **allowed** — this extension only gates filesystem tools and `bash`.
 4. **Execute the action:** allow → pass; deny → `{ block: true, reason }`; ask → `ctx.ui.confirm()` when a UI exists, otherwise **fail-safe block**.
 
 ## Pattern matching semantics
@@ -285,7 +285,7 @@ To allow bash access to `~/.pi/agent` within a session, use `/permissions dir-ad
 
 ## Security model
 
-This extension is **behavioral control, not an OS sandbox**. It checks the paths and command text in tool calls; it does not intercept what child processes actually do on the filesystem.
+This extension is **behavioral control, not an OS sandbox**. It checks the paths and command text in tool calls; it does not intercept what child processes actually do on the filesystem. Non-filesystem tools (`mcp`/`skill`/...) are always allowed, and an MCP server that exposes filesystem access (e.g. a generic `filesystem` tool) bypasses this extension entirely — only Pi's native file tools and `bash` are gated.
 
 | Goal | Covered? |
 | --- | --- |
@@ -331,7 +331,7 @@ A `.env` **inside cwd is unrestricted** — the extension checks the cwd boundar
 
 ## Limitations (focused core)
 
-- Global + project two-tier config (project explicit rules override global; see "Project-level configuration" above).
+- Global + project two-tier config (the strictest applicable rule across both tiers wins — `deny > ask > allow`; see "Project-level configuration" above).
 - bash only does lightweight path-token scanning, not full command parsing.
 - No audit log, config editor, deny counters, or other advanced features.
 
