@@ -212,7 +212,7 @@ export default function (pi: ExtensionAPI) {
                 pext.bash ? Object.keys(pext.bash).length : 0
               }, path patterns=${pext.path ? Object.keys(pext.path).length : 0}`,
             );
-            lines.push(`  (explicit project rules override global)`);
+            lines.push(`  (project may tighten, never loosen global)`);
           }
         }
         // Trusted folders + YOLO state (final lines).

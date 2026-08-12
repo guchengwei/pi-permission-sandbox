@@ -109,13 +109,13 @@ JSON
 
 ### Precedence
 
-The two tiers are evaluated as follows; **an explicit rule from the project config always wins**:
+The two tiers are **combined by strictness**: the effective decision is the **strictest applicable rule** across both tiers — **deny > ask > allow**. A project config may **tighten** the global policy but can **never loosen it**.
 
-1. If the **project config** has an **explicit rule** applicable to this call, the project decision applies (whether allow or deny).
-2. Only when the project config has **no applicable explicit rule** do we fall back to the **global config**.
-3. If no project config file exists, the global config is used entirely.
+1. Collect every applicable **explicit rule** from both tiers (project first, then global).
+2. The strictest action wins (`deny` > `ask` > `allow`); ties keep the first applicable rule (the project's, when both are present).
+3. A tier with **no applicable rule** contributes nothing; if neither tier has one, the call falls back to `ask` (non-explicit).
 
-An **explicit rule** means the decision comes from any of:
+**An explicit rule** means the decision comes from any of:
 
 - a matched `path` pattern
 - a matched `bash` command pattern
@@ -123,21 +123,27 @@ An **explicit rule** means the decision comes from any of:
 - an explicitly declared `bash.default`
 - an explicitly declared `external.default`
 
-If none apply (no pattern match, no per-tool field, and `external.default` undefined), the tier is considered to have "no applicable rule" → fall back to the other tier.
+Practical consequences:
+
+- global `deny` + project `allow` / `ask` → **deny**
+- global `ask` + project `allow` → **ask**
+- global `allow` + project `deny` → **deny**
+- project `allow` with a ruleless global → **allow** (project is the only applicable rule)
 
 ### Examples
 
 | Scenario | Global | Project | Result |
 | --- | --- | --- | --- |
-| Read external file | `read: "ask"` | `read: "allow"` | **allow** (project per-tool field is explicit; project wins) |
-| `cat /etc/x` | `bash."cat *": "allow"` | `bash."cat *": "deny"` | **deny** (project bash pattern is explicit; project wins) |
-| Read `/safe/y` | `path."*": "ask"` | `path."/safe/*": "allow"` | **allow** (project path pattern matched) |
-| Read `/etc/y` | `path."*": "ask"` | `path."/safe/*": "allow"` (no default) | **ask** (project has no match and no default → non-explicit → fall back to global) |
+| Read external file | `read: "ask"` | `read: "allow"` | **ask** (project cannot loosen global ask) |
+| `cat /etc/x` | `bash."cat *": "allow"` | `bash."cat *": "deny"` | **deny** (project tightens; deny > allow) |
+| Read `/safe/y` | `path."*": "ask"` | `path."/safe/*": "allow"` | **ask** (project allow cannot loosen global ask) |
+| Read `/etc/y` | `path."*": "ask"` | `path."/safe/*": "allow"` (no default) | **ask** (project not applicable → global) |
+| Read `/etc/z` | `read: "deny"` | `read: "allow"` | **deny** (global deny wins) |
 | No project file | `default: "ask"` | (absent) | **ask** (global only) |
 
 ### Committing to the repository
 
-`.pi-permission-sandbox/config.json` is suitable for committing to a project repository to unify the team's out-of-cwd permission policy. Because it **only overrides explicit rules**, rules it does not touch are still decided by each member's global config, so it cannot accidentally allow or block beyond the global policy.
+`.pi-permission-sandbox/config.json` is suitable for committing to a project repository to unify the team's out-of-cwd permission policy. Because project rules combine with the global tier by strictness (**deny > ask > allow**), a committed project config can only ever **tighten** each member's global policy — it can never loosen it, even for members with more permissive globals.
 
 ## Decision flow
 
@@ -146,7 +152,7 @@ If none apply (no pattern match, no per-tool field, and `external.default` undef
    - `find`/`grep`/`ls` without a `path` → treated as inside cwd → allowed.
    - `bash`: scan the command for absolute path tokens (`/...` or `C:\...`, including quoted forms like `cat "/etc/foo"`), home shorthands (`~`/`$HOME`/`${HOME}`, including quoted forms like `cat "$HOME/.ssh/config"`), and parent-dir traversal (`../`); only when an external path is found is the command treated as external.
 2. **Inside cwd → allow.**
-3. **Touches outside cwd → evaluate the action:**
+3. **Touches outside cwd → evaluate the action** (the project tier and global tier are each evaluated; the **strictest** applicable result across both wins — **deny > ask > allow**):
    - Path tools: match `external.path` patterns first (**both the raw and the absolute form participate; last match wins**); if none, use `external.<toolName>` (e.g. `external.read`); if none, `external.default`.
    - `bash`: match `external.bash` command patterns (excluding `default`); if none, `external.bash.default`; if none, `external.default`.
    - Other tools (`mcp`/`skill`/...): use `external.default` directly.
