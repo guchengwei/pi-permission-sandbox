@@ -1,29 +1,35 @@
-# pi-permission-sandbox
+# pi-permission-sandbox (hardened fork)
 
 [English](./README.md) | [中文](./README.zh-CN.md)
 
-A permission extension for the [Pi coding agent](https://pi.dev). The core idea is simple:
+A hardened permission extension for the [Pi coding agent](https://pi.dev). Design:
 
-- **Inside the working directory (cwd)**: every action is **allowed** by default.
-- **Outside the working directory**: actions can be finely configured as **allow / deny / ask**, per tool and per path / command pattern.
+- **Inside the working directory (cwd)**: every action is **allowed** by default — the workspace is free.
+- **Outside the working directory**: **denied by default**. Only explicitly allowlisted roots (e.g. `~/.pi/agent` via path rules) are reachable by Pi's file tools; bash stays denied unless you trust a folder for the session.
+- **Project configs may tighten, never loosen**: the effective decision is the strictest applicable rule across the global + project tiers (`deny > ask > allow`), so a committed `.pi-permission-sandbox/config.json` cannot reopen the boundary.
+- **No lexical bypasses**: `~`, `$HOME`, `${HOME}`, and quoted absolute paths are recognized as external by both path tools and bash scanning.
+- **Secrets live outside the workspace**: keep real credentials out of the repo and out of cwd — see "Security model".
 
-The granularity of the configuration follows the "focused core" subset of [`gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/blob/main/packages/pi-permission-system/docs/configuration.md).
+Config granularity follows the "focused core" subset of [`gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/blob/main/packages/pi-permission-system/docs/configuration.md).
 
 ## Install
 
-### Try locally (no settings written)
+### Install the hardened fork (recommended)
 
 ```bash
-pi -e ./src/index.ts
+pi install git:github.com/guchengwei/pi-permission-sandbox
 ```
 
-### Install into user settings
+After installing, `pi list` shows the package. Sync updates from the fork with `pi update --extensions`.
+
+### Local development
+
+Clone the fork, then either install the checkout (live edits — not a permanent setup) or run it once without touching settings:
 
 ```bash
-pi install ./
+pi install ./        # live edits from the checkout
+pi -e ./src/index.ts # single run, nothing written to settings
 ```
-
-After installing, `pi list` shows `pi-permission-sandbox`.
 
 ## Configuration
 
@@ -276,6 +282,45 @@ cat ~/.pi/agent/foo.md        → blocked (external bash operation, default deny
 ```
 
 To allow bash access to `~/.pi/agent` within a session, use `/permissions dir-add ~/.pi/agent` (session-scoped, gone on restart) and `dir-off` when done. This pairs naturally with a deny-by-default global policy (`external.default: "deny"` plus an `*/.pi/agent/*: allow` path rule).
+
+## Security model
+
+This extension is **behavioral control, not an OS sandbox**. It inspects tool-call arguments (paths, bash command text) lexically; it does not intercept filesystem syscalls made by child processes.
+
+| Goal | Covered? |
+| --- | --- |
+| A — stop the agent wandering outside the workspace | **Yes** — deny-by-default + home-path detection |
+| B — prevent accidental secret reads | **Mostly** — file tools and lexical bash forms; see the `.env` caveat below |
+| C — defend secrets from a model deliberately exfiltrating through arbitrary code (e.g. `npm test` reading `~/.secrets`) | **No** — use a container / VM / OS-level sandbox |
+
+### Recommended global policy (deny by default)
+
+Install the included hardened policy:
+
+```bash
+mkdir -p ~/.pi/agent/extensions/pi-permission-sandbox
+cp config/config.hardened.json ~/.pi/agent/extensions/pi-permission-sandbox/config.json
+```
+
+Result:
+
+```
+$CWD/**                  ALLOW everything
+~/.pi/agent/**           ALLOW via Pi file tools (bash stays denied)
+everything else          DENY
+.env / .env.* / .ssh/**  DENY (outside cwd)
+AWS credentials, gcloud  DENY (outside cwd)
+```
+
+The full file is [`config/config.hardened.json`](./config/config.hardened.json); it pairs `external.default: "deny"` with `*/.pi/agent*` path allow rules. For occasional bash access to `~/.pi/agent`, trust it per-session with `/permissions dir-add ~/.pi/agent` instead of relaxing the config.
+
+### The `.env` caveat
+
+A `.env` **inside cwd is unrestricted** — the extension checks the cwd boundary before applying `external.path` rules, and `python -c 'print(open(".env").read())'` is arbitrary code running inside the free cwd anyway. Static rules cannot cover every route. The invariant instead: **real secrets live outside the repo** (`~/.secrets/...`, Keychain, 1Password); only secret-free files like `.env.example` stay in the repo.
+
+### Start Pi at the workspace root
+
+`pi` started from `~` makes your entire home directory the trusted cwd. Start at the repository root — e.g. a shell helper that `cd`s to `git rev-parse --show-toplevel` before launching pi.
 
 ## Security notes
 

@@ -1,29 +1,35 @@
-# pi-permission-sandbox
+# pi-permission-sandbox（硬化 fork）
 
 [English](./README.md) | [中文](./README.zh-CN.md)
 
-一个 [Pi coding agent](https://pi.dev) 的权限扩展。核心思路极其简单:
+一个加固后的 [Pi coding agent](https://pi.dev) 权限扩展。设计思路：
 
-- **工作目录（cwd）以内**：所有动作默认 **放行（allow）**。
-- **工作目录以外**：可按工具与「路径 / 命令模式」精细配置为 **allow / deny / ask**。
+- **工作目录（cwd）以内**：所有动作默认 **放行（allow）** —— 工作区完全自由。
+- **工作目录以外**：**默认拒绝（deny）**。只有显式放行的根（如路径规则中的 `~/.pi/agent`）对 Pi 的文件工具可达；bash 默认仍被拒绝，除非会话内将其加入受信文件夹。
+- **项目配置只能收紧、不能放宽**：生效决策 = 全局 + 项目两层中**最严格的适用规则**（`deny > ask > allow`），因此仓库里提交的 `.pi-permission-sandbox/config.json` 无法重新打开边界。
+- **无词法绕过**：`~`、`$HOME`、`${HOME}` 与引号包裹的绝对路径，在路径工具与 bash 扫描中都被识别为 cwd 外。
+- **密钥放在工作区之外**：真实凭据不要放进仓库、不要放进 cwd —— 见「安全模型」。
 
 配置粒度参考 [`gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/blob/main/packages/pi-permission-system/docs/configuration.md) 的「聚焦核心」子集。
 
 ## 安装
 
-### 本地试用（不写入设置）
+### 安装硬化 fork（推荐）
 
 ```bash
-pi -e ./src/index.ts
+pi install git:github.com/guchengwei/pi-permission-sandbox
 ```
 
-### 安装到用户设置
+安装后 `pi list` 会列出该包。用 `pi update --extensions` 从 fork 同步更新。
+
+### 本地开发
+
+克隆 fork 后，可以安装该检出（实时生效的改动——不适合作为长期安装），或单次运行而不写入设置：
 
 ```bash
-pi install ./
+pi install ./        # 从检出实时生效
+pi -e ./src/index.ts # 单次运行，不写入设置
 ```
-
-安装后 `pi list` 会列出 `pi-permission-sandbox`。
 
 ## 配置
 
@@ -276,6 +282,45 @@ cat ~/.pi/agent/foo.md        → 拒绝（bash 外部操作，默认 deny）
 ```
 
 如需在会话内放开 bash 对 `~/.pi/agent` 的访问，用 `/permissions dir-add ~/.pi/agent`（会话级、重启即失效），用毕 `dir-off` 移除。这与「默认拒绝」的全局策略（`external.default: "deny"` + `*/.pi/agent/*: allow` 路径规则）天然搭配。
+
+## 安全模型
+
+本扩展是**行为控制，不是操作系统级沙箱**。它词法地检查工具调用参数（路径、bash 命令文本），**不**拦截子进程的文件系统系统调用。
+
+| 目标 | 是否覆盖 |
+| --- | --- |
+| A — 阻止 agent 游荡到工作区之外 | **是** —— 默认拒绝 + 主目录路径识别 |
+| B — 防止意外读取密钥 | **大部分** —— 文件工具与词法可识别的 bash 形式；见下方 `.env` 说明 |
+| C — 防御模型通过任意代码刻意外泄密钥（如 `npm test` 读取 `~/.secrets`） | **否** —— 请用容器 / 虚拟机 / 操作系统级沙箱 |
+
+### 推荐的全局策略（默认拒绝）
+
+安装自带的硬化策略：
+
+```bash
+mkdir -p ~/.pi/agent/extensions/pi-permission-sandbox
+cp config/config.hardened.json ~/.pi/agent/extensions/pi-permission-sandbox/config.json
+```
+
+效果：
+
+```
+$CWD/**                  ALLOW 全部放行
+~/.pi/agent/**           仅 Pi 文件工具 ALLOW（bash 仍被拒绝）
+其它一切                 DENY
+.env / .env.* / .ssh/**  DENY（cwd 外）
+AWS 凭据、gcloud          DENY（cwd 外）
+```
+
+完整文件见 [`config/config.hardened.json`](./config/config.hardened.json)：以 `external.default: "deny"` 搭配 `*/.pi/agent*` 路径放行规则。偶尔需要对 `~/.pi/agent` 执行 bash 时，用 `/permissions dir-add ~/.pi/agent` 做会话级受信，而不是放宽配置。
+
+### `.env` 说明
+
+**cwd 内的 `.env` 不受限制** —— 扩展先检查 cwd 边界再应用 `external.path` 规则，而且 `python -c 'print(open(".env").read())'` 本来就是在自由 cwd 内执行的任意代码。静态规则无法覆盖所有路径。因此不变式是：**真实密钥放在仓库之外**（`~/.secrets/...`、Keychain、1Password）；仓库里只保留 `.env.example` 这类不含密钥的文件。
+
+### 在正确的工作区根目录启动 Pi
+
+从 `~` 启动 `pi` 会把整个主目录当作受信 cwd。请从仓库根目录启动 —— 例如用一个先 `cd` 到 `git rev-parse --show-toplevel` 的 shell 函数再启动 pi。
 
 ## 安全说明
 

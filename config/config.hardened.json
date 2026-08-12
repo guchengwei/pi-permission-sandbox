@@ -1,0 +1,38 @@
+{
+  "debugLog": false,
+  "yolo": false,
+  "permission": {
+    "external": {
+      "default": "deny",
+      "read": "deny",
+      "write": "deny",
+      "edit": "deny",
+      "bash": {
+        "default": "deny"
+      },
+      "path": {
+        "*": "deny",
+
+        "*/.pi/agent": "allow",
+        "*/.pi/agent/*": "allow",
+
+        "*.env": {
+          "action": "deny",
+          "reason": "Secret-bearing .env files are outside the agent's allowed scope"
+        },
+        "*.env.*": {
+          "action": "deny",
+          "reason": "Secret-bearing .env variants are outside the agent's allowed scope"
+        },
+        "*.env.example": "allow",
+        "*.env.sample": "allow",
+        "*.env.template": "allow",
+
+        "*/.ssh": "deny",
+        "*/.ssh/*": "deny",
+        "*/.aws/credentials": "deny",
+        "*/.config/gcloud/application_default_credentials.json": "deny"
+      }
+    }
+  }
+}
