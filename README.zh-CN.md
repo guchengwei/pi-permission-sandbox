@@ -1,0 +1,289 @@
+# pi-permission-sandbox
+
+[English](./README.md) | [中文](./README.zh-CN.md)
+
+一个 [Pi coding agent](https://pi.dev) 的权限扩展。核心思路极其简单:
+
+- **工作目录（cwd）以内**：所有动作默认 **放行（allow）**。
+- **工作目录以外**：可按工具与「路径 / 命令模式」精细配置为 **allow / deny / ask**。
+
+配置粒度参考 [`gotgenes/pi-permission-system`](https://github.com/gotgenes/pi-packages/blob/main/packages/pi-permission-system/docs/configuration.md) 的「聚焦核心」子集。
+
+## 安装
+
+### 本地试用（不写入设置）
+
+```bash
+pi -e ./src/index.ts
+```
+
+### 安装到用户设置
+
+```bash
+pi install ./
+```
+
+安装后 `pi list` 会列出 `pi-permission-sandbox`。
+
+## 配置
+
+配置文件位置（单个、全局）：
+
+```
+<PI_CONFIG_DIR>/agent/extensions/pi-permission-sandbox/config.json
+```
+
+`PI_CONFIG_DIR` 默认为 `~/.pi`，可被同名环境变量覆盖。文件不存在时使用内置的安全默认值，并在有 UI 时提示一次。
+
+创建配置：
+
+```bash
+mkdir -p ~/.pi/agent/extensions/pi-permission-sandbox
+cp config/config.example.json ~/.pi/agent/extensions/pi-permission-sandbox/config.json
+```
+
+完整示例见 [`config/config.example.json`](./config/config.example.json)。
+
+### 配置结构
+
+```jsonc
+{
+  "debugLog": false,
+  "permission": {
+    "external": {            // 仅作用于「工作目录外」的操作
+      "default": "ask",       // 兜底动作：allow | deny | ask
+      "read": "allow",        // 读取目录外文件（可被 path 规则覆盖）
+      "write": "deny",
+      "edit": "ask",
+      "bash": {               // 命令模式 + default
+        "default": "ask",
+        "git status": "allow",
+        "git *": "ask",
+        "rm *": "deny"
+      },
+      "path": {               // 路径模式，作用于 read/write/edit/find/grep/ls
+        "*": "ask",
+        "*.env": "deny",
+        "/tmp/*": "allow"
+      }
+    }
+  }
+}
+```
+
+### 动作（action）
+
+| 动作    | 行为                                                                       |
+| ------- | -------------------------------------------------------------------------- |
+| `allow` | 放行                                                                       |
+| `deny`  | 阻止；可为对象携带原因：`{ "action": "deny", "reason": "敏感文件" }`        |
+| `ask`   | 弹出确认；无 UI 时**失败安全地阻止**（不静默放行）                              |
+
+## 项目级配置
+
+除了全局配置外，本扩展支持**项目级配置**（两层覆盖）。
+
+### 配置文件位置
+
+```
+<cwd>/.pi-permission-sandbox/config.json
+```
+
+注意目录名是 `.pi-permission-sandbox`，**不是** `.pi` —— 这样可以避免与 pi 的 trust-prompt（信任提示）机制纠缠。该文件**不会被自动生成**，需要用户手动创建，通常可以提交到仓库用于**团队共享**。
+
+创建项目配置：
+
+```bash
+mkdir -p .pi-permission-sandbox
+cat > .pi-permission-sandbox/config.json <<'JSON'
+{
+  "permission": {
+    "external": {
+      "read": "allow",
+      "path": { "/safe/*": "allow", "*.env": "deny" }
+    }
+  }
+}
+JSON
+```
+
+### 优先级（precedence）
+
+两层配置按以下规则求值，**项目级的显式规则（explicit rule）始终优先**：
+
+1. 若**项目配置**有一条适用于本次调用的**显式规则**，则项目决定生效（无论 allow 还是 deny）。
+2. 仅当项目配置**没有**适用的显式规则时，才回退到**全局配置**。
+3. 若项目配置文件不存在，完全使用全局配置。
+
+**显式规则（explicit rule）**指判定来源于以下任一：
+
+- 命中的 `path` 路径模式
+- 命中的 `bash` 命令模式
+- 命中的 per-tool 字段（`read` / `write` / `edit`）
+- 显式声明的 `bash.default`
+- 显式声明的 `external.default`
+
+若以上都不适用（无模式命中、无 per-tool 字段、且 `external.default` 未定义），则视为「本项目配置无适用规则」→ 回退到另一层。
+
+### 示例
+
+| 场景 | 全局 | 项目 | 结果 |
+| --- | --- | --- | --- |
+| 读外部文件 | `read: "ask"` | `read: "allow"` | **allow**（项目 per-tool 字段为显式规则，项目胜） |
+| `cat /etc/x` | `bash."cat *": "allow"` | `bash."cat *": "deny"` | **deny**（项目 bash 模式为显式规则，项目胜） |
+| 读 `/safe/y` | `path."*": "ask"` | `path."/safe/*": "allow"` | **allow**（项目路径模式命中） |
+| 读 `/etc/y` | `path."*": "ask"` | `path."/safe/*": "allow"`（无 default） | **ask**（项目无命中且无 default → 非显式 → 回退全局） |
+| 无项目文件 | `default: "ask"` | （不存在） | **ask**（完全使用全局） |
+
+### 提交到仓库
+
+`.pi-permission-sandbox/config.json` 适合提交到项目仓库，用于统一团队的工作目录外权限策略。由于它**仅覆盖显式规则**，未触及的规则仍由各成员的全局配置决定，因此不会意外放行或阻止全局策略。
+
+## 判定流程
+
+1. **是否触及工作目录外？**
+   - 路径类工具（`read`/`write`/`edit`/`find`/`grep`/`ls`）：将 `input.path` 解析为绝对路径后判断是否落在 `ctx.cwd` 之内；路径中的 `~`、`$HOME`、`${HOME}` 前缀会先展开为当前用户主目录（如 `read ~/.zshrc`、`read $HOME/.ssh/config`）。
+   - `find`/`grep`/`ls` 未提供 `path` → 视为在 cwd 内 → 放行。
+   - `bash`：扫描命令中的绝对路径 token（`/...` 或 `C:\...`，含引号包裹如 `cat "/etc/foo"`）、主目录简写（`~`/`$HOME`/`${HOME}`，含引号包裹如 `cat "$HOME/.ssh/config"`）与父目录穿越（`../`）；命中任一外部路径才视为外部操作。
+2. **在 cwd 内 → 放行。**
+3. **触及 cwd 外 → 求值动作：**
+   - 路径类工具：先匹配 `external.path` 模式（**原始形式与绝对形式都参与匹配，后匹配者胜**）；无命中则用 `external.<toolName>`（如 `external.read`）；再无则 `external.default`。
+   - `bash`：匹配 `external.bash` 的命令模式（除 `default`）；无命中用 `external.bash.default`；再无用 `external.default`。
+   - 其它工具（`mcp`/`skill` 等）：直接使用 `external.default`。
+4. **执行动作：** allow → 放行；deny → `{ block: true, reason }`；ask → 有 UI 则 `ctx.ui.confirm()`，无 UI 则**失败安全阻止**。
+
+## 模式匹配语义
+
+- `*` 匹配**零或多个任意字符（含路径分隔符 `/`）**，等价于正则的 `.*`。
+- 整体锚定匹配（`^...$`）。
+- `**` 不是特殊 token，行为与 `*` 相同。
+- **后匹配者胜（last-match-wins）**：规则按声明顺序遍历，最后一条匹配的规则生效。
+  - 例如 `{ "*": "allow", "*.env": "deny" }` → `.env` 被 deny（`*.env` 在后）。
+  - 反例：`{ "*.env": "deny", "*": "allow" }` → `.env` 被 allow（`*` 在后覆盖了）。
+
+## /permissions 命令
+
+在交互式会话中输入 `/permissions` 可查看当前生效的配置摘要（文件路径、是否加载、各工具默认动作、规则数量）。摘要还会列出**受信文件夹**并显示当前 **YOLO** 状态（见下文）。
+
+`/permissions` 同时也是受信文件夹的管理入口（子命令形式）：
+
+```
+/permissions                  显示摘要（等价于不带任何参数）
+/permissions dir-add <path>   添加受信文件夹（相对路径按 cwd 解析，或绝对路径）
+/permissions dir-off <path>   移除单个受信文件夹（别名：dir-remove <path>）
+/permissions dir-clear        清空所有受信文件夹
+```
+
+- 空参数或无法识别的参数 → 仅显示摘要（**不会**把未知参数当成路径误添加；添加必须显式写 `dir-add`）。
+- `dir-off` 不带路径 → 无操作 + 显示摘要。
+- 任意子命令执行后都会**回显完整摘要**，让你立刻看到结果状态。
+
+受信文件夹的语义见下文「受信文件夹」。
+
+## YOLO 模式
+
+YOLO 模式会**绕过所有权限检查**：每一次 `tool_call` 在进入路径 / bash / ask 逻辑之前就直接短路返回 `allow`（放行）。包括工作目录外的读写、`deny` 规则、以及无 UI 时的「失败安全阻止」，**全部失效**。
+
+### 两种启用方式
+
+1. **配置文件（持久、会话级）**
+
+   在全局或项目配置的**顶层**设置 `"yolo": true`：
+
+   ```jsonc
+   {
+     "yolo": true,
+     "permission": { "external": { "default": "ask" } }
+   }
+   ```
+
+   两层配置取 **OR**：全局或项目**任一**为 `true`，会话即以 YOLO 启动。配置在磁盘上修改后会被热重载（mtime 轮询）实时生效。该字段默认为 `false`，且**不会**被写入自动生成的默认模板或 fail-safe 配置。
+
+2. **`/yolo` 命令（运行时切换、仅当前会话、不落盘）**
+
+   在交互式会话中输入 `/yolo` 即可立即翻转当前会话的 YOLO 状态。它是**纯内存**开关，**绝不**写回任何配置文件，重载 / 重启后失效。再次输入 `/yolo` 会再次翻转。
+
+### 优先级（precedence）
+
+命令覆盖（override）**始终优先于**配置，且双向生效：
+
+| override（`/yolo`） | 配置 `yolo` | 实际生效 |
+| --- | --- | --- |
+| 未设置（null） | `false` | **关闭** |
+| 未设置（null） | `true` | **开启**（由配置决定） |
+| `true` / `false` | 任意 | **取 override 值** |
+
+会话开始时 override 为 `null`，实际状态等于配置的 OR 结果；一旦用 `/yolo` 设置过 override，之后的热重载就不再改变它（override 一直有效，直到会话结束）。
+
+### ⚠️ 安全提示
+
+YOLO 模式会**禁用本扩展的核心安全保证**：
+
+- 工作目录外（cwd-external）的读、写、编辑全部放行；
+- 所有 `deny` 规则失效；
+- **尤其在无 UI 的非交互 / 子代理场景下，`ask` 的「失败安全阻止」会被绕过**——原本会阻止的操作现在会被静默放行。
+
+请仅在完全可信的沙箱环境（如一次性容器、临时虚拟机）中使用，并避免将其写入会被他人复用的全局配置。
+
+## 受信文件夹
+
+受信文件夹把一个目录在本会话内**临时**标记为「受信」：即使 YOLO 模式关闭，对该文件夹（及其任意子路径）的工具调用也会被**默认放行**——跳过 `deny` / `ask`，与「在工作目录内」完全等价。可理解为「额外指定第二个工作目录」。通过 `/permissions` 的 `dir-*` 子命令管理（语法见上）。
+
+它解决的核心场景：你确实需要在本会话里读写某个 cwd 之外的目录（例如共享依赖、系统配置），但又不想为了这一个目录而开 YOLO 全量放行。
+
+### 生效规则
+
+- **仅当前会话、纯内存**：受信集合保存在扩展的闭包里（与 `/yolo` 的 override 完全一致），**绝不**写盘；重载 / 重启后失效。
+- **与 cwd 同级、跳过 deny**：受信文件夹内的路径走的是和 cwd 一样的「短路放行」逻辑，因此该目录内的 `deny` 规则也会被跳过。请勿受信存放 `*.env` 等机密的目录——那等同于把它们放进 cwd。
+- **YOLO 仍优先**：YOLO 开启时所有检查都被绕过，受信文件夹不再有意义（子命令仍可用；摘要中会标注 YOLO 处于开启状态）。
+- **规范化方式**：添加时把相对路径解析为绝对路径并去掉单个结尾分隔符，因此 `dir-add /a/b/` 与 `dir-add /a/b` 视作同一条目；采用**纯词法**匹配（不做 `realpath`），与 cwd 判定保持一致。
+
+### Bash 的特殊语义
+
+对于 bash，**所有**被识别为「cwd 外」的绝对路径都必须落在受信文件夹内才会被放行（而非「任一」）。这样可以拦截向受信目录之外的写入，例如：
+
+```
+/permissions dir-add /d
+cp /d/a /etc/b      # 被拦截：/etc/b 不在受信范围
+```
+
+此外，含 `..` 父级穿越的命令（如 `cat ../sibling`）不会触发受信短路——因为我们无法可靠地把裸 `../x` 映射到某个受信文件夹，这类命令仍按正常规则（deny / ask）处理。
+
+> **引号守卫（安全）**：当命令中包含**任意引号**（`"` 或 `'`）时，受信短路会被禁用，命令回退到正常解析（deny / ask）。这是因为路径提取正则不把引号视作路径起点，带引号的外部目标（如 `"/etc/b"`）会被漏数，否则会让 `cp /d/a "/etc/b"` 这类**数据外泄**被误判为「全部受信」而自动放行。详见 `docs/TRUST_SPEC.md` §10b。该守卫只会让受信**更严格**，绝不会放宽。
+
+## Home 路径识别（硬化）
+
+本 fork 在 upstream 之上做了两处收紧，目的是让「主目录即外部」的判定不被词法形式绕过：
+
+1. **路径类工具展开主目录简写**：`read ~/.foo`、`read $HOME/.foo`、`read ${HOME}/.foo` 会先展开为绝对路径再与 `cwd` 比较——否则 `~/.foo` 会被当作 cwd 下的相对目录而错误放行。
+2. **bash 扫描主目录与引号路径**：`cat ~/.foo`、`cat "$HOME/.foo"`、`cat "/etc/foo"` 都被识别为外部操作。
+
+`/permissions dir-add ~/.pi/agent` 中的 `~` 同样会正确展开。
+
+### 有意的非对称
+
+`external.path` 规则（如 `*/.pi/agent/*: allow`）只作用于路径类工具（`read`/`write`/`edit`/`find`/`grep`/`ls`），**不影响 bash**。因此：
+
+```
+read ~/.pi/agent/foo.md       → 允许（命中 path 规则）
+cat ~/.pi/agent/foo.md        → 拒绝（bash 外部操作，默认 deny）
+```
+
+如需在会话内放开 bash 对 `~/.pi/agent` 的访问，用 `/permissions dir-add ~/.pi/agent`（会话级、重启即失效），用毕 `dir-off` 移除。这与「默认拒绝」的全局策略（`external.default: "deny"` + `*/.pi/agent/*: allow` 路径规则）天然搭配。
+
+## 安全说明
+
+- 无 UI 的非交互场景下，`ask` 一律**失败安全地阻止**（绝不静默放行）——这也是本扩展作为子代理时的核心安全保证。
+- 本扩展仅拦截 `tool_call`，不修改工具结果、不读取工具内容。
+- 工作目录判定使用 `resolve(cwd, path)` + 前缀比较；注意 `..` 穿越会被正确识别为外部路径。
+- 主目录简写（`~`/`$HOME`/`${HOME}`）与引号包裹的绝对路径在路径工具与 bash 扫描中均被识别为 cwd 外，不会因词法形式绕过检测。
+
+## 限制（聚焦核心版）
+
+- 全局 + 项目两层配置（项目显式规则覆盖全局；详见上文「项目级配置」）。
+- bash 仅做轻量路径 token 扫描，不解析完整命令语义。
+- 不含审查日志、配置编辑器、deny 计数等高级特性。
+
+## 许可证
+
+MIT
