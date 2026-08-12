@@ -285,7 +285,7 @@ To allow bash access to `~/.pi/agent` within a session, use `/permissions dir-ad
 
 ## Security model
 
-This extension is **behavioral control, not an OS sandbox**. It checks the paths and command text in tool calls; it does not intercept what child processes actually do on the filesystem.
+This extension is **behavioral control, not an OS sandbox**. It checks the paths and command text in tool calls; it does not intercept what child processes actually do on the filesystem. Non-filesystem tools (`mcp`/`skill`/...) are always allowed, and an MCP server that exposes filesystem access (e.g. a generic `filesystem` tool) bypasses this extension entirely — only Pi's native file tools and `bash` are gated.
 
 | Goal | Covered? |
 | --- | --- |
